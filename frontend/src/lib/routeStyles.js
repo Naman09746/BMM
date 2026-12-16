@@ -12,7 +12,7 @@ export function loadRouteStyles(group) {
     pending.set(group, new Promise((resolve, reject) => {
       const link = document.createElement('link');
       link.rel = 'stylesheet';
-      link.href = new URL(path, import.meta.url).href;
+      link.href = new URL(/* webpackIgnore: true */ path, import.meta.url).href;
       link.dataset.bdsRouteStyle = group;
       link.onload = resolve;
       link.onerror = () => {

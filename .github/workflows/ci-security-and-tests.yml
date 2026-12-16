@@ -1,0 +1,60 @@
+name: Security, Backend & Frontend CI
+
+on:
+  pull_request:
+    paths: ['backend/**', 'frontend/**', '.github/workflows/ci-security-and-tests.yml']
+  push:
+    branches: [main]
+    paths: ['backend/**', 'frontend/**', '.github/workflows/ci-security-and-tests.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install backend runtime dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt
+      - name: Compile check
+        run: python -m py_compile backend/server.py backend/rotate_admin_password.py
+      - name: Run offline unit and security regression tests
+        working-directory: backend
+        env:
+          JWT_SECRET: ci-test-only-random-secret-value-at-least-32-chars-long
+          ENVIRONMENT: test
+        run: |
+          python -m unittest \
+            tests/test_admin_security_mfa.py \
+            tests/test_payment_endpoints.py \
+            tests/test_booking_security.py \
+            tests/test_admin_dashboards.py \
+            tests/test_admin_rotation.py \
+            tests/test_projects_backend.py \
+            tests/test_website_studio.py \
+            tests/test_production_security_suite.py -v
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'yarn'
+          cache-dependency-path: frontend/yarn.lock
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: yarn install --frozen-lockfile
+      - name: Production build (fail on warnings)
+        working-directory: frontend
+        env:
+          CI: 'true'
+          REACT_APP_BACKEND_URL: 'https://api.example.invalid'
+        run: yarn build

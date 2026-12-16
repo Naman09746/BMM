@@ -10,11 +10,11 @@
         <meta property="og:type" content="website" />
         <meta property="og:url" content="https://bdsmarvel.com/" />
         <meta property="og:site_name" content="BDS Marvel" />
-        <meta property="og:image" content="%PUBLIC_URL%/og-image.jpg" />
+        <meta property="og:image" content="https://bdsmarvel.com/hero/craftsmanship-poster.webp" />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:title" content="BDSM · BDS Marvel | Design & Build Studio" />
         <meta name="twitter:description" content="Turnkey construction, marble & stone, flooring, and interior design studio across India." />
-        <meta name="twitter:image" content="%PUBLIC_URL%/og-image.jpg" />
+        <meta name="twitter:image" content="https://bdsmarvel.com/hero/craftsmanship-poster.webp" />
         <link rel="manifest" href="%PUBLIC_URL%/manifest.json" />
         <link rel="canonical" href="https://bdsmarvel.com/" />
         <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -33,7 +33,7 @@
               "name": "BDS Marvel",
               "alternateName": "BDSM",
               "url": "https://bdsmarvel.com",
-              "logo": "https://bdsmarvel.com/logo192.png",
+              "logo": "https://bdsmarvel.com/hero/craftsmanship-poster.webp",
               "contactPoint": {
                 "@type": "ContactPoint",
                 "email": "info@bdsmarvel.com",
@@ -58,7 +58,6 @@
         }
         </script>
         <script>window.addEventListener("error",function(e){if(e.error instanceof DOMException&&e.error.name==="DataCloneError"&&e.message&&e.message.includes("PerformanceServerTiming")){e.stopImmediatePropagation();e.preventDefault()}},true);</script>
-        <script src="https://assets.emergent.sh/scripts/emergent-main.js" onerror="this.remove()"></script>
     </head>
     <body>
         <noscript>You need to enable JavaScript to run this app.</noscript>
@@ -74,77 +73,79 @@
       To create a production bundle, use `npm run build` or `yarn build`.
     -->
         <script>
-            !(function (t, e) {
-                var o, n, p, r;
-                e.__SV ||
-                    ((window.posthog = e),
-                    (e._i = []),
-                    (e.init = function (i, s, a) {
-                        function g(t, e) {
-                            var o = e.split(".");
-                            2 == o.length && ((t = t[o[0]]), (e = o[1])),
-                                (t[e] = function () {
-                                    t.push(
-                                        [e].concat(
-                                            Array.prototype.slice.call(
-                                                arguments,
-                                                0,
+            // Non-essential analytics stay completely disabled until explicit user consent via ConsentBanner.
+            window.__bdsEnableAnalytics = function () {
+                if (window.__bdsPosthogLoaded || !window.REACT_APP_POSTHOG_KEY) return;
+                window.__bdsPosthogLoaded = true;
+                !(function (t, e) {
+                    var o, n, p, r;
+                    e.__SV ||
+                        ((window.posthog = e),
+                        (e._i = []),
+                        (e.init = function (i, s, a) {
+                            function g(t, e) {
+                                var o = e.split(".");
+                                2 == o.length && ((t = t[o[0]]), (e = o[1])),
+                                    (t[e] = function () {
+                                        t.push(
+                                            [e].concat(
+                                                Array.prototype.slice.call(
+                                                    arguments,
+                                                    0,
+                                                ),
                                             ),
+                                        );
+                                    });
+                            }
+                            ((p = t.createElement("script")).type =
+                                "text/javascript"),
+                                (p.crossOrigin = "anonymous"),
+                                (p.async = !0),
+                                (p.src =
+                                    s.api_host.replace(
+                                        ".i.posthog.com",
+                                        "-assets.i.posthog.com",
+                                    ) + "/static/array.js"),
+                                (r =
+                                    t.getElementsByTagName(
+                                        "script",
+                                    )[0]).parentNode.insertBefore(p, r);
+                            var u = e;
+                            for (
+                                void 0 !== a ? (u = e[a] = []) : (a = "posthog"),
+                                    u.people = u.people || [],
+                                    u.toString = function (t) {
+                                        var e = "posthog";
+                                        return (
+                                            "posthog" !== a && (e += "." + a),
+                                            t || (e += " (stub)"),
+                                            e
+                                        );
+                                    },
+                                    u.people.toString = function () {
+                                        return u.toString(1) + ".people (stub)";
+                                    },
+                                    o =
+                                        "init me ws ys ps bs capture je Di ks register register_once register_for_session unregister unregister_for_session Ps getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey canRenderSurveyAsync identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException loadToolbar get_property getSessionProperty Es $s createPersonProfile Is opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing Ss debug xs getPageViewId captureTraceFeedback captureTraceMetric".split(
+                                            " ",
                                         ),
-                                    );
-                                });
-                        }
-                        ((p = t.createElement("script")).type =
-                            "text/javascript"),
-                            (p.crossOrigin = "anonymous"),
-                            (p.async = !0),
-                            (p.src =
-                                s.api_host.replace(
-                                    ".i.posthog.com",
-                                    "-assets.i.posthog.com",
-                                ) + "/static/array.js"),
-                            (r =
-                                t.getElementsByTagName(
-                                    "script",
-                                )[0]).parentNode.insertBefore(p, r);
-                        var u = e;
-                        for (
-                            void 0 !== a ? (u = e[a] = []) : (a = "posthog"),
-                                u.people = u.people || [],
-                                u.toString = function (t) {
-                                    var e = "posthog";
-                                    return (
-                                        "posthog" !== a && (e += "." + a),
-                                        t || (e += " (stub)"),
-                                        e
-                                    );
-                                },
-                                u.people.toString = function () {
-                                    return u.toString(1) + ".people (stub)";
-                                },
-                                o =
-                                    "init me ws ys ps bs capture je Di ks register register_once register_for_session unregister unregister_for_session Ps getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSurveysLoaded onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey canRenderSurveyAsync identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException loadToolbar get_property getSessionProperty Es $s createPersonProfile Is opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing Ss debug xs getPageViewId captureTraceFeedback captureTraceMetric".split(
-                                        " ",
-                                    ),
-                                n = 0;
-                            n < o.length;
-                            n++
-                        )
-                            g(u, o[n]);
-                        e._i.push([i, s, a]);
-                    }),
-                    (e.__SV = 1));
-            })(document, window.posthog || []);
-            if (window.REACT_APP_POSTHOG_KEY) {
-                posthog.init(window.REACT_APP_POSTHOG_KEY, {
-                    api_host: window.REACT_APP_POSTHOG_HOST || "https://ap.emergent.sh",
+                                    n = 0;
+                                n < o.length;
+                                n++
+                            )
+                                g(u, o[n]);
+                            e._i.push([i, s, a]);
+                        }),
+                        (e.__SV = 1));
+                })(document, window.posthog || []);
+                window.posthog.init(window.REACT_APP_POSTHOG_KEY, {
+                    api_host: window.REACT_APP_POSTHOG_HOST || "https://us.i.posthog.com",
                     person_profiles: "identified_only",
-                    session_recording: {
-                        recordCrossOriginIframes: true,
-                        capturePerformance: false,
-                    },
+                    disable_session_recording: true,
+                    mask_all_text: true,
+                    mask_all_element_attributes: true,
                 });
-            }
+            };
         </script>
     </body>
 </html>

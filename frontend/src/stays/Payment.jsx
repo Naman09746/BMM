@@ -7,7 +7,25 @@ import { AuthPanel } from "./Auth";
 import { usePageTitle } from "./usePageTitle";
 
 const DRAFT_KEY = "bds_checkout_draft";
+const IDEM_KEY = "bds_payment_idem";
 const getDraft = () => { try { return JSON.parse(sessionStorage.getItem(DRAFT_KEY)) || {}; } catch { return {}; } };
+
+function getOrCreateIdempotencyKey(signature) {
+  try {
+    const raw = sessionStorage.getItem(IDEM_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && parsed.signature === signature && parsed.key) return parsed.key;
+    }
+    const key = (typeof crypto !== "undefined" && crypto.randomUUID)
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+    sessionStorage.setItem(IDEM_KEY, JSON.stringify({ signature, key }));
+    return key;
+  } catch {
+    return `${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  }
+}
 
 function loadRazorpay() {
   if (window.Razorpay) return Promise.resolve();
@@ -40,13 +58,17 @@ export default function Payment() {
     }
     setState({ busy: true, error: "" });
     try {
+      const idemSig = `${stay.slug}|${search.checkIn}|${search.checkOut}|${search.adults}|${search.children}|${draft.email.trim()}`;
+      const idempotencyKey = getOrCreateIdempotencyKey(idemSig);
       const orderData = await api("/stays/payments/orders", { method: "POST", body: {
         stay_slug: stay.slug, check_in: search.checkIn, check_out: search.checkOut,
         adults: search.adults, children: search.children, infants: search.infants, pets: search.pets,
         name: draft.name.trim(), email: draft.email.trim(), phone: draft.phone.trim(), message: draft.message?.trim() || null,
+        idempotency_key: idempotencyKey,
       } });
       if (orderData.payment_required === false) {
         sessionStorage.removeItem(DRAFT_KEY);
+        sessionStorage.removeItem(IDEM_KEY);
         navigate(`/stays/trips/${orderData.booking.id}`, { replace: true, state: { booking: orderData.booking } });
         return;
       }
@@ -70,6 +92,7 @@ export default function Payment() {
               razorpay_signature: response.razorpay_signature,
             } });
             sessionStorage.removeItem(DRAFT_KEY);
+            sessionStorage.removeItem(IDEM_KEY);
             navigate(`/stays/trips/${booking.id}`, { replace: true, state: { booking } });
           } catch (error) {
             setState({ busy: false, error: error.message || "Payment was received but needs verification. Please contact BDS Marvel." });
@@ -79,7 +102,6 @@ export default function Payment() {
       });
       checkout.on("payment.failed", (response) => setState({ busy: false, error: response.error?.description || "Payment failed. Please try again." }));
       checkout.open();
-      setState({ busy: false, error: "" });
     } catch (error) {
       setState({ busy: false, error: error.message || "Could not start secure payment." });
     }

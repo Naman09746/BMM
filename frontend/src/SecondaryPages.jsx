@@ -6,7 +6,7 @@ import { BrowserRouter, HashRouter, Link, Navigate, Route, Routes, useLocation, 
 import "@/App.css";
 import { initSmoothScroll, smoothScrollTo, startSmoothScroll, stopSmoothScroll } from "@/lib/smoothScroll";
 import { AuthProvider, StaysProvider, useAuth } from "./stays/store";
-import { registerStaysData } from "./stays/data";
+import { inr, priceNum, registerStaysData } from "./stays/data";
 import "@/stays/stays.css";
 import { buildMaterialGallery } from "@/catalogueGallery";
 import { ContactTrigger, CountUp, SampleTrigger, approach, img, projects as staticProjects, segments, stayTiers, stays, tierSlugOf, useConsultation, useContact, useInquiry, usePageMeta, useSample } from "./App";
@@ -330,25 +330,27 @@ function ProductAccordion({ title, children, open = false, testId }) {
   </div>;
 }
 
+const EMPTY_QUOTE_FORM = { name: "", email: "", phone: "", city: "", quantity: "", timeline: "", wantSample: false, notes: "", message: "" };
+const EMPTY_CONSULT_FORM = { name: "", phone: "", email: "", city: "", projectType: "", service: "", requirements: "", projectSize: "", budget: "" };
+const EMPTY_SAMPLE_FORM = { name: "", email: "", phone: "", address: "", city: "", pincode: "", notes: "" };
+const EMPTY_INQUIRY_FORM = { name: "", email: "", phone: "", product: "", quantity: "", message: "" };
+
 function ProductQuoteModal({ open, onClose, details }) {
-  const empty = { name: "", email: "", phone: "", city: "", quantity: "", timeline: "", wantSample: false, message: "" };
-  const [form, setForm] = useState(empty);
+  const [form, setForm] = useState(EMPTY_QUOTE_FORM);
   const [status, setStatus] = useState({ state: "idle", error: "" });
   const firstFieldRef = useRef(null);
 
   useEffect(() => {
     if (!open) return undefined;
     setStatus({ state: "idle", error: "" });
-    setForm(empty);
+    setForm(EMPTY_QUOTE_FORM);
     window.setTimeout(() => firstFieldRef.current?.focus(), 80);
     document.body.style.overflow = "hidden";
     stopSmoothScroll();
     const onKey = (event) => { if (event.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => { document.body.style.overflow = ""; startSmoothScroll(); window.removeEventListener("keydown", onKey); };
-  }, [open]);
-
-  const update = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.type === "checkbox" ? event.target.checked : event.target.value }));
+  }, [open, onClose]);
 
   const submit = async (event) => {
     event.preventDefault();
@@ -360,7 +362,8 @@ function ProductQuoteModal({ open, onClose, details }) {
           product: details.product, collection: details.collection, brand: details.brand, material: details.material,
           finish: details.finish, use: details.use, product_url: window.location.href, image: details.image,
           name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), city: form.city.trim() || null,
-          quantity: form.quantity.trim() || null, timeline: form.timeline || null, want_sample: form.wantSample, message: form.message.trim() || null,
+          quantity: form.quantity.trim() || null, timeline: form.timeline || null, want_sample: form.wantSample,
+          message: (form.message || form.notes || "").trim() || null,
         }),
       });
       if (!response.ok) {
@@ -520,10 +523,10 @@ function ExperiencePage() {
   return <main className="experience-page" data-testid="experience-page">
     <section className="experience-hero" style={{ backgroundImage: `linear-gradient(160deg, rgba(10,8,6,.55), rgba(10,8,6,.32)), url(${img("photo-1600585154340-be6161a56a0c")})` }}>
       <div className="detail-kicker"><span>BDSM · LIVING STUDIO</span><Link to="/" state={{ restore: true }} data-testid="experience-back-link">BACK HOME</Link></div>
-      <div className="experience-hero__copy"><p className="eyebrow">BnB · LIVING STUDIO</p><h1>Don't just see,<br /><em>Stay in it.</em></h1><Link to="/stays?start=where" className="np-btn np-btn--paper" data-testid="experience-book-cta">REQUEST A NIGHT <ArrowUpRight size={16} /></Link></div>
+      <div className="experience-hero__copy"><p className="eyebrow">STAYS · LIVING STUDIO</p><h1>Don't just see,<br /><em>Stay in it.</em></h1><Link to="/stays?start=where" className="np-btn np-btn--paper" data-testid="experience-book-cta">REQUEST A NIGHT <ArrowUpRight size={16} /></Link></div>
     </section>
     <section className="experience-tiers" data-testid="experience-tiers">
-      <div className="experience-tiers__heading"><span className="section-index">THREE WAYS TO STAY</span><h2>Three BnBs,<br /><em>three kinds of night.</em></h2></div>
+      <div className="experience-tiers__heading"><span className="section-index">THREE WAYS TO STAY</span><h2>Three tiers,<br /><em>three kinds of night.</em></h2></div>
       <div className="experience-tiers__grid">
         {stayTiers.map((tier) => {
           const first = stays.find((stay) => stay.tier === tier.name);
@@ -531,7 +534,11 @@ function ExperiencePage() {
             <div className="stay-tier-card__media"><img src={img(first.hero, 900)} alt={`${tier.name} stays`} loading="lazy" /></div>
             <div className="stay-tier-card__body">
               <h3>{tier.headline}</h3>
-              <span className="stay-tier-card__meta">{stays.filter((stay) => stay.tier === tier.name).length} stays · from {stays.filter((stay) => stay.tier === tier.name).map((stay) => stay.price).sort()[0]}/night</span>
+              <span className="stay-tier-card__meta">
+                {stays.filter((stay) => stay.tier === tier.name).length} stays · from{" "}
+                {inr(Math.min(...stays.filter((stay) => stay.tier === tier.name).map((stay) => Number(stay.nightly) || priceNum(stay.price))))}
+                /night
+              </span>
               <span className="stay-tier-card__cta">EXPLORE &amp; BOOK <ArrowUpRight size={15} /></span>
             </div>
           </Link>;
@@ -561,12 +568,14 @@ function BookingModal({ stay, onClose }) {
   const open = Boolean(stay);
   const today = new Date().toISOString().slice(0, 10);
 
+  const stayName = stay?.name || "";
+
   useEffect(() => {
     window.clearTimeout(scrollResumeRef.current);
     if (open) {
       setStatus({ state: "idle", error: "" });
       setForm({ name: "", email: "", checkIn: "", checkOut: "", guests: "2", message: "" });
-      apiFetch(apiPath(`/stays/availability?stay=${encodeURIComponent(stay.name)}`))
+      apiFetch(apiPath(`/stays/availability?stay=${encodeURIComponent(stayName)}`))
         .then((res) => (res.ok ? res.json() : { booked: [], requested: [] }))
         .then((data) => { setBooked(data.booked || []); setPending(data.requested || []); })
         .catch(() => { setBooked([]); setPending([]); });
@@ -578,7 +587,7 @@ function BookingModal({ stay, onClose }) {
     document.body.style.overflow = "";
     scrollResumeRef.current = window.setTimeout(() => startSmoothScroll(), 60);
     return () => window.clearTimeout(scrollResumeRef.current);
-  }, [open]);
+  }, [open, stayName]);
   useEffect(() => { const onKey = (event) => { if (event.key === "Escape") onClose(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [onClose]);
 
   const update = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
@@ -654,17 +663,17 @@ function StayCard({ stay, index, onBook }) {
 }
 
 function StaysPage() {
-  usePageMeta("Stays & BnBs | BDSM · BDS Marvel", "Explore BDSM · BDS Marvel stays — premium, mid and budget-friendly BnBs across India. Book a night with secure online payment.");
+  usePageMeta("Stays | BDSM · BDS Marvel", "Explore BDSM · BDS Marvel stays — premium, mid and budget-friendly design stays across India. Book a night online or send a request.");
   return <main className="stays-page" data-testid="stays-page">
     <section className="stays-hero">
       <div className="detail-kicker"><span>BDSM · STAYS</span><Link to="/experience" state={{ restore: true }} data-testid="stays-back-link">THE LIVING STUDIO</Link></div>
-      <div className="stays-hero__copy"><p className="eyebrow">AIR BNB · THREE CATEGORIES</p><h1>Explore our BnBs.<br /><em>Book your night.</em></h1><p>Fifteen stays across three categories — premium homes where you experience our work first-hand, easy mid-range city apartments, and honest budget-friendly rooms. Pick your dates and guests, then pay securely online.</p></div>
+      <div className="stays-hero__copy"><p className="eyebrow">STAYS · THREE CATEGORIES</p><h1>Explore our stays.<br /><em>Book your night.</em></h1><p>Fifteen curated stays across three categories — premium homes where you experience our work first-hand, easy mid-range city apartments, and honest budget-friendly rooms. Pick your dates and guests to book or request your stay.</p></div>
     </section>
     <section className="experience-tiers" data-testid="stays-tier-index">
       <div className="experience-tiers__grid">
         {stayTiers.map((tier) => {
           const tierStays = stays.filter((stay) => stay.tier === tier.name);
-          const lowest = tierStays.map((stay) => stay.price).sort()[0];
+          const lowest = inr(Math.min(...tierStays.map((stay) => Number(stay.nightly) || priceNum(stay.price))));
           return <Link to={`/stays/${tier.slug}`} className="stay-tier-card" key={tier.slug} data-testid={`stays-tier-${tier.slug}`}>
             <div className="stay-tier-card__media"><img src={img(tierStays[0].hero, 900)} alt={`${tier.name} stays`} /></div>
             <div className="stay-tier-card__body">
@@ -730,13 +739,9 @@ function ContactPage() {
         <div className="contact-page__info">
           <a href="mailto:info@bdsmarvel.com" data-testid="press-email">info@bdsmarvel.com</a>
           <a href="mailto:info.bdsmarvel@gmail.com" data-testid="bd-email">info.bdsmarvel@gmail.com</a>
-          <p>Phone : <a href="tel:+911140000000" data-testid="contact-phone">+91 11 4000 0000</a></p>
+          <p style={{ fontSize: 13, opacity: 0.78 }} data-testid="contact-callback-note">Callback support: include your phone number in any project or consultation request — we reply within one working day.</p>
           <div className="contact-page__socials">
-            <a href="https://www.instagram.com/bds.marvel" target="_blank" rel="noreferrer" aria-label="Instagram" data-testid="social-instagram"><Instagram size={18} /></a>
-            <a href="https://facebook.com" target="_blank" rel="noreferrer" aria-label="Facebook" data-testid="social-facebook"><Facebook size={18} /></a>
-            <a href="https://twitter.com" target="_blank" rel="noreferrer" aria-label="Twitter" data-testid="social-twitter"><Twitter size={18} /></a>
-            <a href="https://www.linkedin.com/company/bdsm" target="_blank" rel="noreferrer" aria-label="LinkedIn" data-testid="social-linkedin"><Linkedin size={18} /></a>
-            <a href="https://youtube.com" target="_blank" rel="noreferrer" aria-label="YouTube" data-testid="social-youtube"><Youtube size={18} /></a>
+            <a href="https://www.instagram.com/bds.marvel" target="_blank" rel="noopener noreferrer" aria-label="Instagram" data-testid="social-instagram"><Instagram size={18} /></a>
           </div>
         </div>
       </div>
@@ -954,8 +959,7 @@ const consultServices = Object.values(serviceExtras).map((extra) => extra.consul
 
 function ConsultationModal() {
   const { open, service, closeConsult } = useConsultation();
-  const empty = { name: "", phone: "", email: "", city: "", projectType: "", service: "", requirements: "", projectSize: "", budget: "" };
-  const [form, setForm] = useState(empty);
+  const [form, setForm] = useState(EMPTY_CONSULT_FORM);
   const [file, setFile] = useState(null);
   const [status, setStatus] = useState({ state: "idle", error: "" });
   const firstFieldRef = useRef(null);
@@ -965,7 +969,7 @@ function ConsultationModal() {
     window.clearTimeout(scrollResumeRef.current);
     if (open) {
       setStatus({ state: "idle", error: "" });
-      setForm({ ...empty, service: service || "" });
+      setForm({ ...EMPTY_CONSULT_FORM, service: service || "" });
       setFile(null);
       window.setTimeout(() => firstFieldRef.current?.focus(), 80);
       document.body.style.overflow = "hidden";
@@ -977,8 +981,6 @@ function ConsultationModal() {
     return () => window.clearTimeout(scrollResumeRef.current);
   }, [open, service]);
   useEffect(() => { const onKey = (event) => { if (event.key === "Escape") closeConsult(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [closeConsult]);
-
-  const update = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
 
   const submit = async (event) => {
     event.preventDefault();
@@ -1009,7 +1011,7 @@ function ConsultationModal() {
         throw new Error(detail?.detail?.[0]?.msg || detail?.detail || detail?.message || "Please double-check your details and try again.");
       }
       setStatus({ state: "sent", error: "" });
-      setForm(empty); setFile(null);
+      setForm(EMPTY_CONSULT_FORM); setFile(null);
     } catch (error) {
       setStatus({ state: "error", error: error.message || "Something went wrong. Please try again." });
     }
@@ -1037,8 +1039,7 @@ function ConsultationModal() {
 
 function SampleModal() {
   const { open, product, brand, closeSample } = useSample();
-  const empty = { name: "", email: "", phone: "", address: "", city: "", pincode: "", notes: "" };
-  const [form, setForm] = useState(empty);
+  const [form, setForm] = useState(EMPTY_SAMPLE_FORM);
   const [status, setStatus] = useState({ state: "idle", error: "" });
   const firstFieldRef = useRef(null);
   const scrollResumeRef = useRef(null);
@@ -1047,7 +1048,7 @@ function SampleModal() {
     window.clearTimeout(scrollResumeRef.current);
     if (open) {
       setStatus({ state: "idle", error: "" });
-      setForm(empty);
+      setForm(EMPTY_SAMPLE_FORM);
       window.setTimeout(() => firstFieldRef.current?.focus(), 80);
       document.body.style.overflow = "hidden";
       stopSmoothScroll();
@@ -1059,8 +1060,6 @@ function SampleModal() {
   }, [open]);
   useEffect(() => { const onKey = (event) => { if (event.key === "Escape") closeSample(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [closeSample]);
 
-  const update = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
-
   const submit = async (event) => {
     event.preventDefault();
     setStatus({ state: "sending", error: "" });
@@ -1070,7 +1069,7 @@ function SampleModal() {
         body: JSON.stringify({ ...form,
           product, brand: brand || null,
           name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(),
-          address: form.address.trim(), city: form.city.trim() || null,
+          address: form.address.trim() || null, city: form.city.trim() || null,
           pincode: form.pincode.trim() || null, notes: form.notes.trim() || null,
         }),
       });
@@ -1079,7 +1078,7 @@ function SampleModal() {
         throw new Error(detail?.detail?.[0]?.msg || detail?.detail || detail?.message || "Please double-check your details and try again.");
       }
       setStatus({ state: "sent", error: "" });
-      setForm(empty);
+      setForm(EMPTY_SAMPLE_FORM);
     } catch (error) {
       setStatus({ state: "error", error: error.message || "Something went wrong. Please try again." });
     }
@@ -1107,8 +1106,7 @@ function SampleModal() {
 
 function InquiryModal() {
   const { open, brand, product, options, closeInquiry } = useInquiry();
-  const empty = { name: "", email: "", phone: "", product: "", quantity: "", message: "" };
-  const [form, setForm] = useState(empty);
+  const [form, setForm] = useState(EMPTY_INQUIRY_FORM);
   const [status, setStatus] = useState({ state: "idle", error: "" });
   const firstFieldRef = useRef(null);
   const scrollResumeRef = useRef(null);
@@ -1122,7 +1120,7 @@ function InquiryModal() {
     window.clearTimeout(scrollResumeRef.current);
     if (open) {
       setStatus({ state: "idle", error: "" });
-      setForm({ ...empty, product: product || "" });
+      setForm({ ...EMPTY_INQUIRY_FORM, product: product || "" });
       window.setTimeout(() => firstFieldRef.current?.focus(), 80);
       document.body.style.overflow = "hidden";
       stopSmoothScroll();
@@ -1133,8 +1131,6 @@ function InquiryModal() {
     return () => window.clearTimeout(scrollResumeRef.current);
   }, [open, product]);
   useEffect(() => { const onKey = (event) => { if (event.key === "Escape") closeInquiry(); }; window.addEventListener("keydown", onKey); return () => window.removeEventListener("keydown", onKey); }, [closeInquiry]);
-
-  const update = (field) => (event) => setForm((prev) => ({ ...prev, [field]: event.target.value }));
 
   const submit = async (event) => {
     event.preventDefault();
@@ -1153,7 +1149,7 @@ function InquiryModal() {
         throw new Error(detail?.detail?.[0]?.msg || detail?.detail || detail?.message || "Please double-check your details and try again.");
       }
       setStatus({ state: "sent", error: "" });
-      setForm(empty);
+      setForm(EMPTY_INQUIRY_FORM);
     } catch (error) {
       setStatus({ state: "error", error: error.message || "Something went wrong. Please try again." });
     }

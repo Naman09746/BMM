@@ -815,7 +815,7 @@ function Dashboard({ initialWorkspace, theme, onToggleTheme }) {
             </button>
             <button type="button" role="tab" aria-selected={tab === "enquiries"} className={`od-tab ${tab === "enquiries" ? "is-on" : ""}`} onClick={() => setTab("enquiries")} data-testid="owner-tab-enquiries">Enquiries</button>
             <button type="button" role="tab" aria-selected={tab === "stays"} className={`od-tab ${tab === "stays" ? "is-on" : ""}`} onClick={() => setTab("stays")} data-testid="owner-tab-stays">
-              <BedDouble size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Stays & Rooms (Airbnb)
+              <BedDouble size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Stays &amp; Rooms
             </button>
             
             <span className="od-tab-group-label" style={{ marginLeft: 8 }}>INVENTORY:</span>

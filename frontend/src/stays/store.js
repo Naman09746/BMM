@@ -29,21 +29,57 @@ export function formatApiError(detail) {
   return String(detail);
 }
 
-let isRefreshing = false;
-let refreshSubscribers = [];
-
-function subscribeTokenRefresh(cb) {
-  refreshSubscribers.push(cb);
+export function getAuthToken() {
+  try {
+    return sessionStorage.getItem("bds_token") || localStorage.getItem("bds_token") || null;
+  } catch {
+    return null;
+  }
 }
 
-function onRefreshed(token) {
-  refreshSubscribers.forEach((cb) => cb(token));
-  refreshSubscribers = [];
+export function setAuthToken(token) {
+  if (!token) return;
+  try {
+    sessionStorage.setItem("bds_token", token);
+    localStorage.setItem("bds_token", token);
+  } catch {}
+}
+
+export function clearAuthToken() {
+  try {
+    sessionStorage.removeItem("bds_token");
+    localStorage.removeItem("bds_token");
+  } catch {}
+}
+
+let refreshPromise = null;
+
+async function refreshAccessToken() {
+  if (!refreshPromise) {
+    refreshPromise = (async () => {
+      try {
+        const refreshRes = await fetch(`${API}/api/auth/refresh`, { method: "POST", credentials: "include" });
+        if (!refreshRes.ok) {
+          clearAuthToken();
+          return null;
+        }
+        const rdata = await refreshRes.json().catch(() => ({}));
+        const newToken = rdata.access_token || null;
+        if (newToken) setAuthToken(newToken);
+        return newToken;
+      } catch {
+        return null;
+      } finally {
+        refreshPromise = null;
+      }
+    })();
+  }
+  return refreshPromise;
 }
 
 export async function api(path, { method = "GET", body } = {}) {
   const isForm = typeof FormData !== "undefined" && body instanceof FormData;
-  const token = typeof sessionStorage !== "undefined" ? (sessionStorage.getItem("bds_token") || localStorage.getItem("bds_token")) : null;
+  const token = getAuthToken();
   const authHeader = token ? { Authorization: `Bearer ${token}` } : {};
   const headers = isForm ? (token ? authHeader : undefined) : {
     ...(body ? { "Content-Type": "application/json" } : {}),
@@ -52,37 +88,15 @@ export async function api(path, { method = "GET", body } = {}) {
   const payload = isForm ? body : (body ? JSON.stringify(body) : undefined);
   let res = await fetch(`${API}/api${path}`, { method, credentials: "include", headers, body: payload });
 
-  // Silent automatic token refresh if token expired (401)
-  if (res.status === 401 && !path.startsWith("/auth/login") && !path.startsWith("/auth/refresh") && !path.startsWith("/auth/mfa-verify")) {
-    if (!isRefreshing) {
-      isRefreshing = true;
-      try {
-        const refreshRes = await fetch(`${API}/api/auth/refresh`, { method: "POST", credentials: "include" });
-        if (refreshRes.ok) {
-          const rdata = await refreshRes.json();
-          const newToken = rdata.access_token;
-          if (newToken) {
-            try {
-              sessionStorage.setItem("bds_token", newToken);
-              localStorage.setItem("bds_token", newToken);
-            } catch {}
-          }
-          isRefreshing = false;
-          onRefreshed(newToken);
-        } else {
-          isRefreshing = false;
-          onRefreshed(null);
-        }
-      } catch {
-        isRefreshing = false;
-        onRefreshed(null);
-      }
-    }
-
-    const retryToken = await new Promise((resolve) => {
-      subscribeTokenRefresh((t) => resolve(t));
-    });
-
+  // Silent single-flight token refresh on 401 (no deadlock: initiator & concurrent callers share refreshPromise)
+  if (
+    res.status === 401 &&
+    !path.startsWith("/auth/login") &&
+    !path.startsWith("/auth/refresh") &&
+    !path.startsWith("/auth/mfa-verify") &&
+    !path.startsWith("/auth/logout")
+  ) {
+    const retryToken = await refreshAccessToken();
     if (retryToken) {
       const retryAuth = { Authorization: `Bearer ${retryToken}` };
       const retryHeaders = isForm ? retryAuth : {
@@ -120,9 +134,14 @@ export function AuthProvider({ children }) {
   const check = useCallback(async () => {
     try {
       const data = await api("/auth/status");
+      if (data.access_token) setAuthToken(data.access_token);
+      if (!data.user) clearAuthToken();
       setUser(data.user || false);
       if (typeof data.payments_enabled === "boolean") {
         window.__BDS_PAYMENTS_ENABLED = data.payments_enabled;
+      }
+      if (typeof data.google_oauth_enabled === "boolean") {
+        window.__BDS_GOOGLE_OAUTH_URL = data.google_oauth_enabled ? (data.google_oauth_url || "") : "";
       }
     } catch {
       setUser(false);
@@ -134,8 +153,9 @@ export function AuthProvider({ children }) {
     check();
   }, [check]);
   const logout = useCallback(async () => {
-    try { sessionStorage.removeItem("bds_token"); localStorage.removeItem("bds_token"); } catch {}
+    // Call logout while token is still attached so the backend can revoke the JWT server-side
     await api("/auth/logout", { method: "POST" }).catch(() => {});
+    clearAuthToken();
     setUser(false);
   }, []);
   return createElement(AuthCtx.Provider, { value: { user, setUser, logout, check } }, children);

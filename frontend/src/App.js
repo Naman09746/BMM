@@ -17,10 +17,13 @@ import { initSmoothScroll, smoothScrollTo, startSmoothScroll, stopSmoothScroll }
 import { AuthProvider, StaysProvider, useAuth, resolveBackendMedia, formatDriveImg } from "./stays/store";
 import { registerStaysData } from "./stays/data";
 import { ContentProvider, useProjects, useSiteContent, DEFAULT_PROJECTS, DEFAULT_APPROACH, DEFAULT_CLIENTS } from "./contentStore";
+import { ConsentBanner } from "./components/ConsentBanner";
 import "@/stays/stays.css";
 import { buildMaterialGallery } from "@/catalogueGallery";
 
 const AuthCallback = lazyStyled(() => import("./stays/Auth").then((module) => ({ default: module.AuthCallback })), "stays");
+const ResetPasswordPage = lazyStyled(() => import("./stays/Auth").then((module) => ({ default: module.ResetPasswordPage })), "stays");
+const VerifyEmailPage = lazyStyled(() => import("./stays/Auth").then((module) => ({ default: module.VerifyEmailPage })), "stays");
 const StaysHome = lazyStyled(() => import("./stays/StaysHome"), "stays");
 const StaysSearch = lazyStyled(() => import("./stays/StaysSearch"), "stays");
 const StayDetail = lazyStyled(() => import("./stays/StayDetail"), "stays");
@@ -55,7 +58,7 @@ const segments = wordpressContent("segments", [
 ]);
 
 const livingStudio = wordpressContent("livingStudio", {
-  name: "Air BnB Living Studio",
+  name: "Living Studio",
   kicker: "Stayable showroom",
   tagline: "Not a showroom — a home we built ourselves.",
   body: "A guesthouse we built ourselves — our own stone, flooring, finishes and furniture throughout. Stay the night, live with every surface and plan your project from inside a working home.",
@@ -129,13 +132,20 @@ function useReveal() {
 function Reveal({ children, className = "" }) { return <div ref={useReveal()} className={`reveal ${className}`}>{children}</div>; }
 
 function usePageMeta(title, description) {
+  const location = useLocation();
   useEffect(() => {
     document.title = title;
     const set = (selector, value) => { const tag = document.querySelector(selector); if (tag) tag.setAttribute("content", value); };
     set('meta[name="description"]', description);
     set('meta[property="og:title"]', title);
     set('meta[property="og:description"]', description);
-  }, [title, description]);
+    set('meta[name="twitter:title"]', title);
+    set('meta[name="twitter:description"]', description);
+    const canonicalUrl = `https://bdsmarvel.com${location.pathname === "/" ? "/" : location.pathname}`;
+    set('meta[property="og:url"]', canonicalUrl);
+    const canon = document.querySelector('link[rel="canonical"]');
+    if (canon) canon.setAttribute("href", canonicalUrl);
+  }, [title, description, location.pathname]);
 }
 
 
@@ -149,17 +159,29 @@ function usePageMeta(title, description) {
 function useOrbitScroll() {
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return undefined;
-    let raf;
-    let current = 0;
+    let raf = 0;
+    let current = window.scrollY * 0.08;
     const loop = () => {
-      // Scroll-linked rotation only — no continuous drift; lerped per frame for smoothness
+      raf = 0;
       const target = window.scrollY * 0.08;
-      current += (target - current) * 0.12;
+      current += (target - current) * 0.14;
+      if (Math.abs(target - current) < 0.02) {
+        current = target;
+      }
       document.documentElement.style.setProperty("--orbit-rot", `${current.toFixed(2)}deg`);
-      raf = requestAnimationFrame(loop);
+      if (current !== target) {
+        raf = requestAnimationFrame(loop);
+      }
     };
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
+    const onScroll = () => {
+      if (!raf) raf = requestAnimationFrame(loop);
+    };
+    document.documentElement.style.setProperty("--orbit-rot", `${current.toFixed(2)}deg`);
+    window.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
   }, []);
 }
 
@@ -203,7 +225,7 @@ function Header() {
       <div className="header-right">
         <Link className="header-work-link" to="/projects" data-testid="header-work-link">PROJECTS</Link>
         <Link className="header-work-link" to="/catalogue" data-testid="header-catalogue-link">CATALOGUE</Link>
-        <Link className="header-work-link" to="/stays" data-testid="header-stays-link">AIR BNB</Link>
+        <Link className="header-work-link" to="/stays" data-testid="header-stays-link">STAYS</Link>
         <Link className="header-work-link" to="/contact" data-testid="header-contact-link">CONTACT</Link>
         {onStays && <Link className="header-profile" to="/stays/account" aria-label={user && user !== false ? "My account" : "Sign in"} data-testid="header-profile">
           {user && user !== false ? (user.picture ? <img src={user.picture} alt="" /> : <span className="header-profile__initials">{accountInitials}</span>) : <User size={18} strokeWidth={1.75} />}
@@ -220,13 +242,13 @@ function Header() {
         <button onClick={() => goHomeSection("network")} data-testid="nav-network-link">WHAT WE DO</button>
         <Link to="/projects" onClick={() => setMenuOpen(false)} data-testid="nav-work-link">PROJECTS</Link>
         <Link to="/catalogue" onClick={() => setMenuOpen(false)} data-testid="nav-catalogue-link">CATALOGUE</Link>
-        <Link to="/stays" onClick={() => setMenuOpen(false)} data-testid="nav-experience-link">AIR BNB</Link>
+        <Link to="/stays" onClick={() => setMenuOpen(false)} data-testid="nav-experience-link">STAYS</Link>
         <Link to="/contact" onClick={() => setMenuOpen(false)} data-testid="nav-contact-link">CONTACT</Link>
         {user?.role === "admin" && <Link to="/owner" onClick={() => setMenuOpen(false)} style={{ color: "var(--acid)" }} data-testid="nav-owner-link">OWNER DASHBOARD</Link>}
       </nav>
       {(onStays || user === false) && <div className="drawer-account" data-testid="drawer-account">
         {user === false && <>
-          <Link to="/stays/account" state={(location.pathname.startsWith("/stays/home") || location.pathname.startsWith("/stays/book")) ? { from: location.pathname + location.search } : undefined} onClick={() => setMenuOpen(false)} data-testid="drawer-signin-link">BnB SIGN IN</Link>
+          <Link to="/stays/account" state={(location.pathname.startsWith("/stays/home") || location.pathname.startsWith("/stays/book")) ? { from: location.pathname + location.search } : undefined} onClick={() => setMenuOpen(false)} data-testid="drawer-signin-link">STAYS SIGN IN</Link>
           {onStays && <>
             <span className="drawer-account__dot">·</span>
             <Link to="/stays" onClick={() => setMenuOpen(false)} data-testid="drawer-stays-link">STAYS</Link>
@@ -656,7 +678,7 @@ function ExperienceSpotlight() {
       </DeferredBackground>
       <div className="experience-spotlight__copy" ref={copyRef}>
         <span className="experience-spotlight__badge" data-testid="experience-spotlight-badge">STAY OVER</span>
-        <h2 data-testid="experience-spotlight-title">Air BnB<br /><em>Living Studio.</em></h2>
+        <h2 data-testid="experience-spotlight-title">Stays &amp;<br /><em>Living Studio.</em></h2>
         <h3 data-testid="experience-spotlight-tagline">{currentLS.tagline}</h3>
         <p data-testid="experience-spotlight-description">{currentLS.body}</p>
         <ul data-testid="experience-spotlight-details">{(currentLS.details || livingStudio.details).map((detail, index) => <li key={detail} style={{ "--i": index }}>{detail}</li>)}</ul>
@@ -731,7 +753,7 @@ function Footer() {
   };
   return <footer className="site-footer" data-testid="site-footer">
     <div className="site-footer__top">
-      <div className="site-footer__brand"><span className="zm-name">BDSM<sup>®</sup></span></div>
+      <div className="site-footer__brand"><span className="zm-name">BDSM</span></div>
       <BdsmMark />
     </div>
     <div className="site-footer__middle">
@@ -741,14 +763,24 @@ function Footer() {
         <button onClick={() => jump("network")} data-testid="footer-link-agencies">what we do</button>
         <button onClick={() => { navigate("/projects"); }} data-testid="footer-link-projects">projects</button>
         <button onClick={() => { navigate("/catalogue"); }} data-testid="footer-link-catalogue">catalogue</button>
-        <button onClick={() => { navigate("/stays"); }} data-testid="footer-link-bnb">air bnb</button>
+        <button onClick={() => { navigate("/stays"); }} data-testid="footer-link-bnb">stays</button>
+        <button onClick={() => { navigate("/pricing"); }} data-testid="footer-link-pricing">pricing</button>
         <button onClick={() => { navigate("/contact"); }} data-testid="footer-link-contact">contact</button>
       </nav>
       <div className="site-footer__socials">
-        <a href="https://www.instagram.com/bds.marvel" target="_blank" rel="noreferrer" aria-label="Instagram" data-testid="footer-instagram-link"><Instagram size={17} /></a>
+        <a href="https://www.instagram.com/bds.marvel" target="_blank" rel="noopener noreferrer" aria-label="Instagram" data-testid="footer-instagram-link"><Instagram size={17} /></a>
       </div>
     </div>
-    <div className="site-footer__bottom"><span data-testid="footer-copyright" onClick={onSecretTap} style={{ cursor: "default", WebkitTapHighlightColor: "transparent" }}>© BDSM · BDS Marvel {new Date().getFullYear()}</span><ScrollUpButton /></div>
+    <div className="site-footer__bottom">
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "12px 20px" }}>
+        <span data-testid="footer-copyright" onClick={onSecretTap} style={{ cursor: "default", WebkitTapHighlightColor: "transparent" }}>© BDSM · BDS Marvel {new Date().getFullYear()}</span>
+        <Link to="/privacy-policy" data-testid="footer-link-privacy" style={{ fontSize: 11, opacity: 0.72, textDecoration: "none" }}>Privacy Policy</Link>
+        <Link to="/terms" data-testid="footer-link-terms" style={{ fontSize: 11, opacity: 0.72, textDecoration: "none" }}>Terms</Link>
+        <Link to="/refund-policy" data-testid="footer-link-refund" style={{ fontSize: 11, opacity: 0.72, textDecoration: "none" }}>Refund Policy</Link>
+        <button type="button" onClick={() => window.dispatchEvent(new CustomEvent("open-cookie-preferences"))} data-testid="footer-link-cookies" style={{ background: "none", border: 0, padding: 0, color: "inherit", font: "inherit", fontSize: 11, opacity: 0.72, cursor: "pointer" }}>Cookie Preferences</button>
+      </div>
+      <ScrollUpButton />
+    </div>
   </footer>;
 }
 
@@ -830,7 +862,7 @@ function PageShell({ children }) {
     smoothScrollTo(0, { immediate: true });
     startSmoothScroll();
   }, [location.pathname, location.hash, location.key, location.state, navType]);
-  return <div className="route-shell" key={location.pathname}><Header />{children}<Footer /><ContactModal /><ConsultationModal /><SampleModal /><InquiryModal /><AdminGateModal /></div>;
+  return <div className="route-shell" key={location.pathname}><Header />{children}<Footer /><ContactModal /><ConsultationModal /><SampleModal /><InquiryModal /><AdminGateModal /><ConsentBanner /></div>;
 }
 
 const ContactCtx = createContext({ open: false, setOpen: () => {} });
@@ -1085,12 +1117,19 @@ function AppRoutes() {
           <Route path="/stays/trips/:id" element={<TripStatus />} />
           <Route path="/stays/:tier" element={<StaysTierRoute />} />
           <Route path="/contact" element={<ContactPage />} />
+          <Route path="/pricing" element={<PricingPage />} />
+          <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+          <Route path="/terms" element={<TermsPage />} />
+          <Route path="/refund-policy" element={<RefundPolicyPage />} />
+          <Route path="/reset-password" element={<ResetPasswordPage />} />
+          <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/owner" element={<OwnerDashboard />} />
           <Route path="/owner/studio" element={<OwnerDashboard defaultWorkspace="studio" />} />
           <Route path="/studio" element={<OwnerDashboard defaultWorkspace="studio" />} />
           <Route path="/work" element={<ProjectsArchive />} />
           <Route path="/work/:slug" element={<ProjectPage />} />
           <Route path="/agency/:slug" element={<SegmentPage />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </Suspense>
       </PageShell>;
@@ -1106,18 +1145,6 @@ function AppContent() {
 }
 
 function App() {
-  useEffect(() => {
-    const backendUrl = (process.env.REACT_APP_BACKEND_URL || (typeof window !== "undefined" ? window.location.origin : "")).replace(/\/$/, "");
-    fetch(`${backendUrl}/api/stays`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((liveStays) => {
-        if (Array.isArray(liveStays) && liveStays.length > 0) {
-          registerStaysData({ stays: liveStays, stayTiers, img });
-        }
-      })
-      .catch(() => {});
-  }, []);
-
   return <Router basename={window.BDS_WORDPRESS?.routerMode === "browser" ? window.BDS_WORDPRESS.basename : undefined}>
     <AuthProvider>
     <ContentProvider>
@@ -1179,6 +1206,11 @@ const CatalogueItemPage = lazy(() => loadSecondaryPages().then(module => ({ defa
 const ExperiencePage = lazy(() => loadSecondaryPages().then(module => ({ default: module.ExperiencePage })));
 const ContactPage = lazy(() => loadSecondaryPages().then(module => ({ default: module.ContactPage })));
 const AboutPage = lazy(() => loadSecondaryPages().then(module => ({ default: module.AboutPage })));
+const PrivacyPolicyPage = lazy(() => import("./LegalPages").then(module => ({ default: module.PrivacyPolicyPage })));
+const TermsPage = lazy(() => import("./LegalPages").then(module => ({ default: module.TermsPage })));
+const RefundPolicyPage = lazy(() => import("./LegalPages").then(module => ({ default: module.RefundPolicyPage })));
+const PricingPage = lazy(() => import("./LegalPages").then(module => ({ default: module.PricingPage })));
+const NotFoundPage = lazy(() => import("./LegalPages").then(module => ({ default: module.NotFoundPage })));
 
 export { ContactTrigger, CountUp, SampleTrigger, approach, img, projects, segments, stayTiers, stays, tierSlugOf, useConsultation, useContact, useInquiry, usePageMeta, useSample };
 

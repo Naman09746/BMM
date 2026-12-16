@@ -3,11 +3,26 @@ import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { inr } from "./data";
 
-// Google Maps tiles (no API key) rendered through Leaflet so price markers stay interactive
-const GOOGLE_TILES = "https://{s}.google.com/vt/lyrs=m&hl=en&x={x}&y={y}&z={z}";
+// OpenStreetMap tiles rendered through Leaflet with compliant attribution
 const OSM_TILES = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
 
-const pinIcon = (label, state) => L.divIcon({ className: "sx-pin-wrap", html: `<span class="sx-pin ${state}">${label}</span>`, iconSize: null, iconAnchor: [0, 0] });
+const escapeHtml = (value) =>
+  String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+
+const pinIcon = (label, state) => {
+  const safeState = state === "is-selected" || state === "is-hover" ? state : "";
+  return L.divIcon({
+    className: "sx-pin-wrap",
+    html: `<span class="sx-pin ${safeState}">${escapeHtml(label)}</span>`,
+    iconSize: null,
+    iconAnchor: [0, 0],
+  });
+};
 
 export function StaysMap({ items, selected, hovered, onSelect, labelFor = (s) => inr(s.nightly), single = false, testId = "stays-map" }) {
   const box = useRef(null);
@@ -16,14 +31,7 @@ export function StaysMap({ items, selected, hovered, onSelect, labelFor = (s) =>
 
   useEffect(() => {
     map.current = L.map(box.current, { zoomControl: false, scrollWheelZoom: !single, attributionControl: true });
-    const google = L.tileLayer(GOOGLE_TILES, { subdomains: ["mt0", "mt1", "mt2", "mt3"], maxZoom: 19, attribution: "Map data ©Google" }).addTo(map.current);
-    let failures = 0;
-    google.on("tileerror", () => {
-      failures += 1;
-      if (failures !== 4 || !map.current) return;
-      map.current.removeLayer(google);
-      L.tileLayer(OSM_TILES, { subdomains: ["a", "b", "c"], maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map.current);
-    });
+    L.tileLayer(OSM_TILES, { subdomains: ["a", "b", "c"], maxZoom: 19, attribution: "© OpenStreetMap contributors" }).addTo(map.current);
     L.control.zoom({ position: "topright" }).addTo(map.current);
     map.current.on("click", () => onSelect?.(null));
     return () => { map.current.remove(); map.current = null; markers.current = {}; };

@@ -540,7 +540,7 @@ export default function StaysManager() {
         </div>
       ) : filteredStays.length === 0 ? (
         <div className="od-empty" data-testid="stays-empty">
-          No Airbnb stays found. Click “Add New Stay Listing” to publish your first property.
+          No stay listings found. Click “Add New Stay Listing” to publish your first property.
         </div>
       ) : (
         <div className="cm-grid sm-grid" data-testid="stays-grid">
@@ -696,7 +696,7 @@ export default function StaysManager() {
               <div>
                 <p className="od-kicker">Stay Listing Manager</p>
                 <h2 className="cm-modal__title">
-                  {editingStay ? `Edit: ${editingStay.name}` : "Create New Airbnb Stay"}
+                  {editingStay ? `Edit: ${editingStay.name}` : "Create New Stay"}
                 </h2>
               </div>
               <button

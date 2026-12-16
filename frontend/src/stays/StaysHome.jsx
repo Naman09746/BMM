@@ -25,7 +25,7 @@ function Row({ title, sub, items, search, testId, more }) {
 }
 
 export default function StaysHome({ initialTier = "all" }) {
-  usePageTitle("Stays & BnBs | BDSM · BDS Marvel");
+  usePageTitle("Stays | BDSM · BDS Marvel");
   const liveStays = useLiveStays();
   const [params] = useSearchParams();
   const { search, favs } = useStays();
@@ -36,6 +36,7 @@ export default function StaysHome({ initialTier = "all" }) {
   const tiers = tier === "all" ? stayTiers : stayTiers.filter((t) => t.slug === tier);
   const saved = all.filter((s) => favs.includes(s.slug));
   return <main className="sx-page" data-testid="stays-home">
+    <h1 className="sr-only">BDS Marvel Stays &amp; Living Studio</h1>
     <section className="sx-top">
       <nav className="sx-cats" aria-label="Stay categories">
         {[{ slug: "all", name: "All" }, ...stayTiers].map((t) => <button type="button" key={t.slug} className={`sx-cat ${tier === t.slug ? "is-on" : ""}`} onClick={() => setTier(t.slug)} aria-pressed={tier === t.slug} data-testid={`stays-cat-${t.slug}`}><span>{t.name}</span></button>)}

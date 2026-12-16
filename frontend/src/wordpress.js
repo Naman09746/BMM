@@ -24,7 +24,10 @@ export async function apiFetch(endpoint, options = {}) {
     headers["Content-Type"] = "application/json";
   }
 
-  const token = typeof localStorage !== "undefined" ? localStorage.getItem("bds_token") : null;
+  let token = null;
+  try {
+    token = sessionStorage.getItem("bds_token") || localStorage.getItem("bds_token");
+  } catch {}
   if (token && !headers["Authorization"]) {
     headers["Authorization"] = `Bearer ${token}`;
   }

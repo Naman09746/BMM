@@ -117,7 +117,7 @@ export const DEFAULT_ABOUT = {
 };
 
 export const DEFAULT_LIVING_STUDIO = {
-  name: "Air BnB Living Studio",
+  name: "Living Studio",
   kicker: "Stayable showroom",
   tagline: "Not a showroom — a home we built ourselves.",
   body: "A guesthouse we built ourselves — our own stone, flooring, finishes and furniture throughout. Stay the night, live with every surface and plan your project from inside a working home.",
@@ -173,10 +173,10 @@ export function ContentProvider({ children }) {
     async function syncContent() {
       try {
         const [projRes, contentRes, staysRes, catRes] = await Promise.all([
-          fetch(`${BACKEND_URL}/api/projects`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(`${BACKEND_URL}/api/site-content?t=${Date.now()}`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(`${BACKEND_URL}/api/stays?all=true`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-          fetch(`${BACKEND_URL}/api/catalogue?all=true`, { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(`${BACKEND_URL}/api/projects`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(`${BACKEND_URL}/api/site-content`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(`${BACKEND_URL}/api/stays`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+          fetch(`${BACKEND_URL}/api/catalogue`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
         ]);
 
         if (cancelled) return;

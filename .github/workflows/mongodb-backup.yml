@@ -1,0 +1,45 @@
+name: MongoDB Atlas M0 Backup to Cloudflare R2
+
+on:
+  schedule:
+    # Runs daily at 21:17 UTC (02:47 AM IST)
+    - cron: '17 21 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dump MongoDB and upload compressed archive to Cloudflare R2
+        env:
+          MONGO_URL: ${{ secrets.MONGO_URL }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+        run: |
+          set -euo pipefail
+          if [ -z "${MONGO_URL:-}" ] || [ -z "${R2_ENDPOINT:-}" ] || [ -z "${R2_BUCKET:-}" ] || [ -z "${AWS_ACCESS_KEY_ID:-}" ] || [ -z "${AWS_SECRET_ACCESS_KEY:-}" ]; then
+            echo "Skipping backup: configure MONGO_URL, R2_ENDPOINT, R2_BUCKET, R2_ACCESS_KEY_ID, and R2_SECRET_ACCESS_KEY repository secrets to enable automated MongoDB backups."
+            exit 0
+          fi
+
+          STAMP=$(date -u +"%Y-%m-%d_%H%M%SZ")
+          DB="${DB_NAME:-bdsm_database}"
+          ARCHIVE="/tmp/bdsmarvel-${DB}-${STAMP}.archive.gz"
+
+          docker run --rm -v /tmp:/backup mongo:7 \
+            mongodump --uri="$MONGO_URL" --db="$DB" --archive="/backup/$(basename "$ARCHIVE")" --gzip
+
+          test -s "$ARCHIVE"
+          aws s3 cp "$ARCHIVE" "s3://${R2_BUCKET}/backups/mongodb/$(basename "$ARCHIVE")" \
+            --endpoint-url "$R2_ENDPOINT" \
+            --content-type application/gzip
+
+          rm -f "$ARCHIVE"
+          echo "Backup uploaded to R2: backups/mongodb/$(basename "$ARCHIVE")"

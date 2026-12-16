@@ -1,4 +1,12 @@
 User-agent: *
 Allow: /
+Disallow: /owner
+Disallow: /studio
+Disallow: /stays/account
+Disallow: /stays/trips
+Disallow: /stays/book/
+Disallow: /stays/payment/
+Disallow: /reset-password
+Disallow: /verify-email
 
 Sitemap: https://bdsmarvel.com/sitemap.xml

@@ -50,7 +50,7 @@ function AmenitiesModal({ stay, open, onClose }) {
   </Modal>;
 }
 
-const SECTIONS = [["photos", "Photos"], ["amenities", "Amenities"], ["reviews", "Reviews"], ["location", "Location"]];
+const SECTIONS = [["photos", "Photos"], ["amenities", "Amenities"], ["location", "Location"]];
 function SectionNav({ visible, stay, nights }) {
   const go = (id) => { const el = document.getElementById(`sx-${id}`); if (el) smoothScrollTo(el, { offset: -90 }); };
   return <AnimatePresence>{visible && <motion.nav className="sx-secnav" initial={{ y: -64 }} animate={{ y: 0 }} exit={{ y: -64 }} transition={{ duration: 0.22 }} data-testid="detail-section-nav">
@@ -91,7 +91,11 @@ export function BookingPanel({ stay, booked, availabilityReady = true, onGo }) {
     <button type="button" className="sx-btn sx-btn--primary sx-btn--block sx-btn--reserve" onClick={() => go("instant")} data-testid="book-this-stay">Book this stay</button>
     <p className="sx-center-text sx-book__charge">You won't be charged yet</p>
     <button type="button" className="sx-btn sx-btn--outline sx-btn--block" onClick={() => go("request")} data-testid="request-a-night">Request a night</button>
-    <p className="sx-note sx-center-text">Book confirms instantly when dates are free · Request waits for host approval. Pay at the property.</p>
+    <p className="sx-note sx-center-text">
+      {stay.bookingMode === "instant"
+        ? "This stay confirms automatically once dates and booking verification are complete."
+        : "Booking requests are reviewed by the host within one working day. No charge until confirmed."}
+    </p>
     {nights > 0 && <div className="sx-lines"><div><span className="sx-u">{inr(stay.nightly)} × {nights} night{nights > 1 ? "s" : ""}</span><span>{inr(stay.nightly * nights)}</span></div><div className="sx-lines__total"><span>Total</span><span>{inr(stay.nightly * nights)}</span></div></div>}
   </div><a className="sx-report" href={`mailto:info@bdsmarvel.com?subject=${encodeURIComponent(`Report listing: ${stay.name}`)}`} data-testid="report-listing"><Flag size={15} /> Report this listing</a></div>;
 }

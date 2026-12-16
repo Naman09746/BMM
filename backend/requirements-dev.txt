@@ -1,0 +1,9 @@
+# Development, testing, and security audit tools (do not install in production Docker image)
+-r requirements.txt
+black==26.10.0
+flake8==7.4.1
+isort==9.0.2
+mypy==2.4.0
+pip_audit==2.10.1
+pytest==9.1.1
+pytest-xdist==3.8.0

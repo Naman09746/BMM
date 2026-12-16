@@ -27,17 +27,39 @@ import struct
 import time
 from html import escape
 from html.parser import HTMLParser
-from urllib.parse import urlparse
+from urllib.parse import urlparse, quote
 from datetime import datetime, timezone, timedelta
 import copy
+
+
+# Configure logging early so startup and request handlers can safely log
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+
+
+def _mask_email(email: Optional[str]) -> str:
+    """Mask email local-part for privacy-safe structured logs."""
+    if not email or "@" not in email:
+        return "***"
+    local, domain = email.rsplit("@", 1)
+    prefix = local[:2] if len(local) > 2 else local[:1]
+    return f"{prefix}***@{domain}"
 
 
 ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
-# MongoDB connection
+# MongoDB connection with explicit pool and selection timeout bounds
 mongo_url = os.environ.get('MONGO_URL', 'mongodb://localhost:27017')
-client = AsyncIOMotorClient(mongo_url)
+client = AsyncIOMotorClient(
+    mongo_url,
+    serverSelectionTimeoutMS=int(os.environ.get("MONGO_SERVER_SELECTION_TIMEOUT_MS", "5000")),
+    connectTimeoutMS=int(os.environ.get("MONGO_CONNECT_TIMEOUT_MS", "5000")),
+    maxPoolSize=int(os.environ.get("MONGO_MAX_POOL_SIZE", "50")),
+)
 db = client[os.environ.get('DB_NAME', 'bdsm_database')]
 
 # Create the main app without a prefix
@@ -45,6 +67,23 @@ app = FastAPI()
 
 # Create a router with the /api prefix
 api_router = APIRouter(prefix="/api")
+
+
+@api_router.get("/health")
+@app.get("/health")
+async def health_check():
+    return {"status": "ok", "app": "BDS Marvel"}
+
+
+@api_router.get("/ready")
+@app.get("/ready")
+async def readiness_check():
+    try:
+        await db.command("ping")
+        return {"status": "ready", "database": "connected", "app": "BDS Marvel"}
+    except Exception as exc:
+        logger.error("Readiness check failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Database unavailable")
 
 
 async def require_admin(request: Request) -> dict:
@@ -334,11 +373,11 @@ async def create_inquiry(payload: InquiryCreate, _rl=Depends(rate_limit("inquiri
     doc = inquiry.model_dump()
     doc['created_at'] = doc['created_at'].isoformat()
     await db.inquiries.insert_one(doc)
-    logger.info("New inquiry from %s <%s>", inquiry.name, inquiry.email)
+    logger.info("New inquiry id=%s from %s", inquiry.id, _mask_email(inquiry.email))
     try:
         await send_email(to=OWNER_EMAIL, subject=f"New project inquiry - {inquiry.name}",
                          html=_inquiry_email_html(inquiry))
-        logger.info("Inquiry notification emailed to %s", OWNER_EMAIL)
+        logger.info("Inquiry notification emailed to owner")
     except Exception as exc:
         logger.error("Inquiry saved but email notification failed: %s", exc)
     return inquiry
@@ -410,21 +449,42 @@ async def create_booking(payload: BookingCreate, _rl=Depends(rate_limit("booking
         check_out = datetime.strptime(payload.check_out, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=422, detail="Dates must be YYYY-MM-DD")
+    if check_in < datetime.now(timezone.utc).date():
+        raise HTTPException(status_code=422, detail="Check-in can't be in the past")
     if check_out <= check_in:
         raise HTTPException(status_code=422, detail="Check-out must be after check-in")
-    existing = await db.bookings.find({"stay": payload.stay, "status": "confirmed"}, {"_id": 0, "check_in": 1, "check_out": 1}).to_list(500)
-    for other in existing:
-        if payload.check_in < other["check_out"] and payload.check_out > other["check_in"]:
-            raise HTTPException(status_code=409, detail=f"Those nights are already booked ({other['check_in']} to {other['check_out']}). Please pick different dates.")
-    booking = Booking(**payload.model_dump())
-    doc = booking.model_dump()
-    doc['created_at'] = doc['created_at'].isoformat()
-    await db.bookings.insert_one(doc)
-    logger.info("New booking request for %s from %s <%s>", booking.stay, booking.name, booking.email)
+    stay_record = await db.stays.find_one({"$or": [{"name": payload.stay}, {"slug": payload.stay}], "is_active": {"$ne": False}}, {"_id": 0})
+    if not stay_record:
+        try:
+            catalogue = json.loads((ROOT_DIR / "stays.json").read_text())
+            stay_record = next((item for item in catalogue if item.get("name") == payload.stay or item.get("slug") == payload.stay), None)
+        except (OSError, json.JSONDecodeError):
+            stay_record = None
+    if not stay_record:
+        raise HTTPException(status_code=404, detail="Stay not found")
+    capacity = max(1, int(stay_record.get("guests", 16)))
+    if payload.guests > capacity:
+        raise HTTPException(status_code=422, detail=f"This stay sleeps up to {capacity} guests.")
+    stay_name = str(stay_record["name"])
+    booking_data = payload.model_dump()
+    booking_data["stay"] = stay_name
+    booking = Booking(**booking_data)
+    lock_id = await _with_booking_lock(stay_record.get("slug", stay_name), booking.id)
+    try:
+        clash = await _confirmed_overlap(stay_name, payload.check_in, payload.check_out)
+        if clash:
+            raise HTTPException(status_code=409, detail=f"Those nights are already booked ({clash['check_in']} to {clash['check_out']}). Please pick different dates.")
+        doc = booking.model_dump()
+        doc['stay_slug'] = stay_record.get("slug")
+        doc['created_at'] = doc['created_at'].isoformat()
+        await db.bookings.insert_one(doc)
+    finally:
+        await db.booking_locks.delete_one({"_id": lock_id, "owner": booking.id})
+    logger.info("New booking request id=%s for %s from %s", booking.id, booking.stay, _mask_email(booking.email))
     try:
         await send_email(to=OWNER_EMAIL, subject=f"New stay booking - {booking.stay}",
                          html=_booking_email_html(booking))
-        logger.info("Booking notification emailed to %s", OWNER_EMAIL)
+        logger.info("Booking notification emailed to owner")
     except Exception as exc:
         logger.error("Booking saved but email notification failed: %s", exc)
     return booking
@@ -488,13 +548,101 @@ async def update_booking_status(booking_id: str, payload: BookingStatusUpdate, _
     return doc
 
 
-# --- Object storage (Emergent) for optional consultation file uploads ---
+# --- Object storage (Cloudflare R2 / S3-compatible primary, Emergent proxy fallback, local disk dev fallback) ---
 
 STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
 STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
 EMERGENT_KEY = os.environ.get("EMERGENT_LLM_KEY")
 APP_NAME = "bdsmarvel"
 _storage_key = None
+
+
+def _r2_config():
+    endpoint = (os.environ.get("R2_ENDPOINT") or "").strip().rstrip("/")
+    bucket = (os.environ.get("R2_BUCKET") or "").strip().strip("/")
+    access_key = (os.environ.get("R2_ACCESS_KEY_ID") or "").strip()
+    secret_key = (os.environ.get("R2_SECRET_ACCESS_KEY") or "").strip()
+    region = (os.environ.get("R2_REGION") or "auto").strip() or "auto"
+    if endpoint and bucket and access_key and secret_key:
+        parsed = urlparse(endpoint)
+        if parsed.scheme in ("https", "http") and parsed.netloc:
+            return endpoint, bucket, access_key, secret_key, region
+    return None
+
+
+def _clean_object_key(path: str) -> str:
+    raw = (path or "").strip()
+    if raw.startswith("r2://"):
+        raw = raw[len("r2://"):]
+    raw = raw.lstrip("/")
+    if not raw or "\x00" in raw or "\\" in raw:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    parts = [p for p in raw.split("/") if p]
+    if not parts or any(p in (".", "..") for p in parts):
+        raise HTTPException(status_code=400, detail="Invalid path")
+    return "/".join(parts)
+
+
+def _r2_signed_request(method: str, key: str, body: bytes = b"", content_type: Optional[str] = None, timeout: int = 30):
+    cfg = _r2_config()
+    if not cfg:
+        return None
+    endpoint, bucket, access_key, secret_key, region = cfg
+    clean_key = _clean_object_key(key)
+    parsed = urlparse(endpoint)
+    host = parsed.netloc
+    base_path = parsed.path.rstrip("/")
+    canonical_uri = f"{base_path}/{quote(bucket, safe='')}/{quote(clean_key, safe='/-_.~')}"
+    url = f"{parsed.scheme}://{host}{canonical_uri}"
+
+    now = datetime.now(timezone.utc)
+    amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+    date_stamp = now.strftime("%Y%m%d")
+    payload_hash = hashlib.sha256(body).hexdigest()
+
+    sign_headers = {
+        "host": host,
+        "x-amz-content-sha256": payload_hash,
+        "x-amz-date": amz_date,
+    }
+    if content_type:
+        sign_headers["content-type"] = content_type
+
+    signed_keys = sorted(sign_headers.keys())
+    canonical_headers = "".join(f"{k}:{sign_headers[k].strip()}\n" for k in signed_keys)
+    signed_headers = ";".join(signed_keys)
+    canonical_request = f"{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    credential_scope = f"{date_stamp}/{region}/s3/aws4_request"
+    string_to_sign = (
+        f"AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n"
+        f"{hashlib.sha256(canonical_request.encode('utf-8')).hexdigest()}"
+    )
+
+    k_date = hmac.new(f"AWS4{secret_key}".encode("utf-8"), date_stamp.encode("utf-8"), hashlib.sha256).digest()
+    k_region = hmac.new(k_date, region.encode("utf-8"), hashlib.sha256).digest()
+    k_service = hmac.new(k_region, b"s3", hashlib.sha256).digest()
+    k_signing = hmac.new(k_service, b"aws4_request", hashlib.sha256).digest()
+    signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+    req_headers = {
+        "Host": host,
+        "x-amz-date": amz_date,
+        "x-amz-content-sha256": payload_hash,
+        "Authorization": (
+            f"AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, "
+            f"SignedHeaders={signed_headers}, Signature={signature}"
+        ),
+    }
+    if content_type:
+        req_headers["Content-Type"] = content_type
+
+    return requests.request(
+        method,
+        url,
+        headers=req_headers,
+        data=(body if body else None),
+        timeout=timeout,
+    )
 
 _MIME_TYPES = {
     "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
@@ -506,19 +654,31 @@ _MIME_TYPES = {
 _MAGIC = {"jpg": [b"\xff\xd8\xff"], "jpeg": [b"\xff\xd8\xff"], "png": [b"\x89PNG"], "gif": [b"GIF8"], "pdf": [b"%PDF"]}
 
 
+_CONSULTATION_EXTS = ("jpg", "jpeg", "png", "gif", "webp", "heic", "pdf")
+
+_SVG_DANGEROUS_RE = re.compile(
+    rb"(<script\b|<foreignobject\b|<iframe\b|<object\b|<embed\b|\bon[a-z]+\s*=|javascript\s*:|vbscript\s*:|data\s*:\s*text/html|xlink:href\s*=\s*[\"']\s*https?:)",
+    re.I,
+)
+
+
 def _magic_ok(ext: str, data: bytes) -> bool:
+    if not data:
+        return False
     if ext == "webp":
-        return data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
     if ext in ("heic", "mp4"):
         return len(data) >= 8 and data[4:8] == b"ftyp"
     if ext == "svg":
         prefix = data[:1024].lower().strip()
-        return (b"<svg" in prefix or b"<?xml" in prefix) and b"<script" not in data.lower()
+        return (b"<svg" in prefix or b"<?xml" in prefix) and not _SVG_DANGEROUS_RE.search(data)
     return any(data.startswith(m) for m in _MAGIC.get(ext, []))
 
 
 UPLOAD_DIR = ROOT_DIR / "uploads"
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+PRIVATE_UPLOAD_DIR = ROOT_DIR / "private_uploads"
+PRIVATE_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def init_storage(force: bool = False):
@@ -528,7 +688,7 @@ def init_storage(force: bool = False):
     if not EMERGENT_KEY:
         return None
     try:
-        resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=30)
+        resp = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": EMERGENT_KEY}, timeout=15)
         resp.raise_for_status()
         _storage_key = resp.json()["storage_key"]
         return _storage_key
@@ -537,50 +697,113 @@ def init_storage(force: bool = False):
         return None
 
 
-def put_object(path: str, data: bytes, content_type: str) -> dict:
+def _local_fallback_target(path: str, private: bool = False):
+    base_dir = PRIVATE_UPLOAD_DIR if private else UPLOAD_DIR
+    rel_prefix = "private_uploads" if private else "uploads"
+    safe_name = Path(path).name
+    local_path = (base_dir / safe_name).resolve()
+    local_path.relative_to(base_dir.resolve())
+    return local_path, f"{rel_prefix}/{safe_name}"
+
+
+def put_object(path: str, data: bytes, content_type: str, private: bool = False) -> dict:
+    if _r2_config():
+        clean_key = _clean_object_key(path)
+        try:
+            resp = _r2_signed_request("PUT", clean_key, body=data, content_type=content_type, timeout=60)
+            resp.raise_for_status()
+            return {"path": f"r2://{clean_key}", "size": len(data)}
+        except Exception as exc:
+            logger.warning("R2 put_object failed (%s); writing to local disk fallback.", exc)
+            local_path, rel_path = _local_fallback_target(path, private=private)
+            local_path.write_bytes(data)
+            return {"path": rel_path, "size": len(data)}
+
     key = init_storage()
     if not key:
-        local_path = UPLOAD_DIR / Path(path).name
+        local_path, rel_path = _local_fallback_target(path, private=private)
         local_path.write_bytes(data)
-        return {"path": f"uploads/{local_path.name}", "size": len(data)}
+        return {"path": rel_path, "size": len(data)}
     try:
         resp = requests.put(f"{STORAGE_URL}/objects/{path}",
                             headers={"X-Storage-Key": key, "Content-Type": content_type},
-                            data=data, timeout=120)
+                            data=data, timeout=60)
         if resp.status_code == 404:
             key = init_storage(force=True)
             if not key:
-                local_path = UPLOAD_DIR / Path(path).name
+                local_path, rel_path = _local_fallback_target(path, private=private)
                 local_path.write_bytes(data)
-                return {"path": f"uploads/{local_path.name}", "size": len(data)}
+                return {"path": rel_path, "size": len(data)}
             resp = requests.put(f"{STORAGE_URL}/objects/{path}",
                                 headers={"X-Storage-Key": key, "Content-Type": content_type},
-                                data=data, timeout=120)
+                                data=data, timeout=60)
         resp.raise_for_status()
         return resp.json()
     except Exception as exc:
         logger.warning("Remote put_object failed (%s); writing to local disk fallback.", exc)
-        local_path = UPLOAD_DIR / Path(path).name
+        local_path, rel_path = _local_fallback_target(path, private=private)
         local_path.write_bytes(data)
-        return {"path": f"uploads/{local_path.name}", "size": len(data)}
+        return {"path": rel_path, "size": len(data)}
 
 
-def get_object(path: str):
-    local_path = (ROOT_DIR / path).resolve()
+def delete_object(path: str) -> None:
+    if _r2_config():
+        try:
+            _r2_signed_request("DELETE", _clean_object_key(path), timeout=15)
+        except Exception as exc:
+            logger.warning("R2 delete_object failed for %s: %s", path, exc)
+        return
+    key = init_storage()
+    if not key:
+        return
     try:
-        local_path.relative_to(ROOT_DIR.resolve())
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid path")
-    if local_path.exists() and local_path.is_file():
-        ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
-        return local_path.read_bytes(), _MIME_TYPES.get(ext, "application/octet-stream")
+        requests.delete(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=15)
+    except Exception as exc:
+        logger.warning("Remote delete_object failed for %s: %s", path, exc)
+
+
+def get_object(path: str, allow_private: bool = False):
+    # Only ever resolve local files inside UPLOAD_DIR or (explicitly) PRIVATE_UPLOAD_DIR — never ROOT_DIR
+    candidate = None
+    allowed_root = None
+    if path.startswith("private_uploads/"):
+        if not allow_private:
+            raise HTTPException(status_code=400, detail="Invalid path")
+        allowed_root = PRIVATE_UPLOAD_DIR.resolve()
+        candidate = (PRIVATE_UPLOAD_DIR / path[len("private_uploads/"):]).resolve()
+    elif path.startswith("uploads/"):
+        allowed_root = UPLOAD_DIR.resolve()
+        candidate = (UPLOAD_DIR / path[len("uploads/"):]).resolve()
+
+    if candidate is not None and allowed_root is not None:
+        try:
+            candidate.relative_to(allowed_root)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid path")
+        if candidate.exists() and candidate.is_file():
+            ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+            return candidate.read_bytes(), _MIME_TYPES.get(ext, "application/octet-stream")
+        raise HTTPException(status_code=404, detail="File not found")
+
+    if path.startswith("r2://") or _r2_config():
+        clean_key = _clean_object_key(path)
+        if "/consultations/" in f"/{clean_key}" and not allow_private:
+            raise HTTPException(status_code=400, detail="Invalid path")
+        if not _r2_config():
+            raise HTTPException(status_code=404, detail="File not found")
+        resp = _r2_signed_request("GET", clean_key, timeout=30)
+        if resp.status_code == 404:
+            raise HTTPException(status_code=404, detail="File not found")
+        resp.raise_for_status()
+        ext = clean_key.rsplit(".", 1)[-1].lower() if "." in clean_key else ""
+        return resp.content, resp.headers.get("Content-Type", _MIME_TYPES.get(ext, "application/octet-stream"))
+
     key = init_storage()
     if not key:
         raise HTTPException(status_code=404, detail="File not found")
-    resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=60)
+    resp = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": key}, timeout=30)
     resp.raise_for_status()
     return resp.content, resp.headers.get("Content-Type", "application/octet-stream")
-
 
 
 @api_router.post("/consultations/upload")
@@ -590,13 +813,13 @@ async def upload_consultation_file(file: UploadFile = File(...), _rl=Depends(rat
         raise HTTPException(status_code=413, detail="File too large (max 15MB)")
     filename = (file.filename or "upload")[-200:]
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
-    if ext not in _MIME_TYPES or not _magic_ok(ext, data):
+    if ext not in _CONSULTATION_EXTS or not _magic_ok(ext, data):
         raise HTTPException(status_code=415, detail="Only JPG, PNG, GIF, WEBP, HEIC or PDF files are allowed")
     content_type = _MIME_TYPES[ext]
     file_id = str(uuid.uuid4())
     path = f"{APP_NAME}/consultations/{file_id}.{ext}"
     try:
-        result = put_object(path, data, content_type)
+        result = await asyncio.to_thread(put_object, path, data, content_type, True)
     except Exception as exc:
         logger.error("Consultation file upload failed: %s", exc)
         raise HTTPException(status_code=502, detail="File upload failed, please try again")
@@ -617,7 +840,7 @@ async def download_file(file_id: str, _: dict = Depends(require_admin)):
     record = await db.consultation_files.find_one({"id": file_id, "is_deleted": False}, {"_id": 0})
     if not record:
         raise HTTPException(status_code=404, detail="File not found")
-    data, _ct = get_object(record["storage_path"])
+    data, _ct = await asyncio.to_thread(get_object, record["storage_path"], True)
     ext = record["storage_path"].rsplit(".", 1)[-1].lower()
     return Response(content=data, media_type=_MIME_TYPES.get(ext, "application/octet-stream"), headers={
         "Content-Disposition": f'attachment; filename="{file_id}.{ext}"', "X-Content-Type-Options": "nosniff"})
@@ -741,7 +964,7 @@ class SampleRequestCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     email: EmailStr
     phone: str = Field(min_length=3, max_length=40)
-    address: str = Field(min_length=5, max_length=500)
+    address: Optional[str] = Field(default=None, max_length=500)
     city: Optional[str] = Field(default=None, max_length=120)
     pincode: Optional[str] = Field(default=None, max_length=12)
     notes: Optional[str] = Field(default=None, max_length=1000)
@@ -756,7 +979,7 @@ class SampleRequest(BaseModel):
     name: str
     email: str
     phone: str
-    address: str
+    address: Optional[str] = None
     city: Optional[str] = None
     pincode: Optional[str] = None
     notes: Optional[str] = None
@@ -771,7 +994,8 @@ def _sample_request_email_html(sr: "SampleRequest") -> str:
     rows += _email_row("Name", escape(sr.name))
     rows += _email_row("Phone", escape(sr.phone))
     rows += _email_row("Email", f'<a href="mailto:{escape(sr.email)}" style="color:#141414">{escape(sr.email)}</a>')
-    rows += _email_row("Ship to", escape(sr.address).replace("\n", "<br />"))
+    if sr.address:
+        rows += _email_row("Ship to", escape(sr.address).replace("\n", "<br />"))
     if sr.city:
         rows += _email_row("City", escape(sr.city))
     if sr.pincode:
@@ -843,8 +1067,9 @@ def _quote_request_email_html(q: "QuoteRequest") -> str:
     for label, value in (("Brand", q.brand), ("Material", q.material), ("Finish", q.finish), ("Best for", q.use)):
         if value:
             rows += _email_row(label, escape(value))
-    if q.product_url:
-        rows += _email_row("Product page", f'<a href="{escape(q.product_url)}" style="color:#141414">{escape(q.product_url)}</a>')
+    safe_url = _safe_trusted_https(q.product_url)
+    if safe_url:
+        rows += _email_row("Product page", f'<a href="{escape(safe_url)}" style="color:#141414">{escape(safe_url)}</a>')
     rows += _email_row("Name", escape(q.name))
     rows += _email_row("Phone", escape(q.phone))
     rows += _email_row("Email", f'<a href="mailto:{escape(q.email)}" style="color:#141414">{escape(q.email)}</a>')
@@ -861,8 +1086,25 @@ def _safe_https(url: Optional[str]) -> Optional[str]:
     return url if url and urlparse(url).scheme == "https" else None
 
 
+def _safe_trusted_https(url: Optional[str]) -> Optional[str]:
+    """Allow only HTTPS links/images belonging to BDS Marvel, configured origins, or known media CDNs."""
+    if not url:
+        return None
+    parsed = urlparse(url.strip())
+    if parsed.scheme != "https" or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    trusted_suffixes = ("bdsmarvel.com", "images.unsplash.com", "lh3.googleusercontent.com", "thumb.wikimedia.org")
+    if any(host == s or host.endswith("." + s) for s in trusted_suffixes):
+        return url.strip()
+    configured = [urlparse(o).hostname.lower() for o in os.environ.get("CORS_ORIGINS", "").split(",") if urlparse(o).hostname]
+    if host in configured:
+        return url.strip()
+    return None
+
+
 def _quote_customer_email_html(q: "QuoteRequest") -> str:
-    image = _safe_https(q.image)
+    image = _safe_trusted_https(q.image)
     rows = _email_row("", f'<img src="{escape(image)}" alt="{escape(q.product)}" width="240" style="display:block;border-radius:8px;max-width:100%" />') if image else ""
     rows += _email_row("Product", escape(q.product))
     rows += _email_row("Collection", escape(q.collection))
@@ -871,7 +1113,7 @@ def _quote_customer_email_html(q: "QuoteRequest") -> str:
         if value:
             rows += _email_row(label, escape(value))
     rows += _email_row("Sample", "Requested" if q.want_sample else "Not requested")
-    link = _safe_https(q.product_url)
+    link = _safe_trusted_https(q.product_url)
     if link:
         rows += _email_row("Product page", f'<a href="{escape(link)}" style="color:#141414">View this product</a>')
     rows += _email_row("What's next", "Our team will reply with pricing and lead times within one working day.")
@@ -976,8 +1218,73 @@ async def list_product_inquiries(limit: int = 50, _: dict = Depends(require_admi
 # --- Auth: JWT email/password + Emergent-managed Google sign-in (shared users collection) ---
 
 JWT_ALGORITHM = "HS256"
-JWT_SECRET = os.environ.get("JWT_SECRET", "bdsmarvel-insecure-dev-secret-change-in-production")
-EMERGENT_SESSION_URL = "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data"
+_INSECURE_JWT_PLACEHOLDERS = {
+    "",
+    "bdsmarvel-insecure-dev-secret-change-in-production",
+    "replace-with-a-random-32-byte-or-longer-secret",
+    "changeme",
+    "secret",
+}
+_IS_PRODUCTION_ENV = (
+    os.environ.get("ENVIRONMENT", "").strip().lower() in ("production", "prod")
+    or os.environ.get("RENDER", "").strip().lower() == "true"
+    or bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("FLY_APP_NAME"))
+)
+
+
+def _load_jwt_secret() -> str:
+    raw = (os.environ.get("JWT_SECRET") or "").strip()
+    if raw in _INSECURE_JWT_PLACEHOLDERS or len(raw) < 32:
+        if _IS_PRODUCTION_ENV:
+            raise RuntimeError(
+                "CRITICAL SECURITY ERROR: JWT_SECRET must be explicitly configured with at least 32 random characters in production."
+            )
+        logger.warning(
+            "JWT_SECRET is unset or too short (<32 chars). Generating ephemeral process-only dev secret; tokens will reset on restart."
+        )
+        return secrets.token_hex(32)
+    return raw
+
+
+JWT_SECRET = _load_jwt_secret()
+# Standalone OAuth is opt-in only; never default to a demo/third-party backend.
+OAUTH_SESSION_URL = (os.environ.get("OAUTH_SESSION_URL") or "").strip()
+OAUTH_LOGIN_URL = (os.environ.get("OAUTH_LOGIN_URL") or "").strip()
+FRONTEND_PUBLIC_URL = (os.environ.get("FRONTEND_PUBLIC_URL") or "").strip().rstrip("/")
+ACCESS_TOKEN_TTL_SECONDS = 3600  # 1 hour access token with silent refresh via 7-day HttpOnly refresh cookie
+
+
+def _token_hash(raw_token: str) -> str:
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def _trusted_frontend_origin(request: Optional[Request] = None) -> str:
+    if FRONTEND_PUBLIC_URL:
+        return FRONTEND_PUBLIC_URL
+    if request is not None:
+        origin = (request.headers.get("origin") or "").strip().rstrip("/")
+        if origin and callable(globals().get("_is_origin_allowed")):
+            host = _trusted_host(request) if callable(globals().get("_trusted_host")) else request.headers.get("host", "")
+            if globals()["_is_origin_allowed"](origin, host):
+                return origin
+    for candidate in os.environ.get("CORS_ORIGINS", "").split(","):
+        c = candidate.strip().rstrip("/")
+        if c.startswith("https://"):
+            return c
+    return "https://bdsmarvel.com"
+
+
+def _token_issued_before_cutoff(payload: dict, user: dict) -> bool:
+    valid_after = user.get("tokens_valid_after")
+    if not valid_after or not payload.get("iat"):
+        return False
+    try:
+        cutoff = datetime.fromisoformat(valid_after) if isinstance(valid_after, str) else valid_after
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        return float(payload["iat"]) < cutoff.timestamp()
+    except Exception:
+        return False
 
 
 def hash_password(password: str) -> str:
@@ -989,7 +1296,14 @@ def verify_password(plain: str, hashed: str) -> bool:
 
 
 def _jwt(user_id: str, kind: str, delta: timedelta) -> str:
-    payload = {"sub": user_id, "type": kind, "exp": datetime.now(timezone.utc) + delta}
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": user_id,
+        "type": kind,
+        "jti": uuid.uuid4().hex,
+        "iat": now,
+        "exp": now + delta,
+    }
     return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGORITHM)
 
 
@@ -998,10 +1312,41 @@ def _set_cookie(response: Response, key: str, value: str, max_age: int):
 
 
 def _issue_jwt(response: Response, user_id: str):
-    access = _jwt(user_id, "access", timedelta(days=1))
-    _set_cookie(response, "access_token", access, 86400)
+    access = _jwt(user_id, "access", timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS))
+    _set_cookie(response, "access_token", access, ACCESS_TOKEN_TTL_SECONDS)
     _set_cookie(response, "refresh_token", _jwt(user_id, "refresh", timedelta(days=7)), 604800)
     return access
+
+
+async def _is_token_revoked(jti: Optional[str]) -> bool:
+    if not jti or not hasattr(db, "revoked_tokens"):
+        return False
+    try:
+        return bool(await db.revoked_tokens.find_one({"jti": jti}, {"_id": 1}))
+    except Exception:
+        return False
+
+
+async def _revoke_jwt_token(token: Optional[str]) -> None:
+    if not token or not hasattr(db, "revoked_tokens"):
+        return
+    try:
+        payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
+    except jwt.InvalidTokenError:
+        return
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+    if not jti:
+        return
+    expires_at = datetime.fromtimestamp(exp, tz=timezone.utc) if isinstance(exp, (int, float)) else datetime.now(timezone.utc) + timedelta(days=7)
+    try:
+        await db.revoked_tokens.update_one(
+            {"jti": jti},
+            {"$set": {"jti": jti, "sub": payload.get("sub"), "expires_at": expires_at}},
+            upsert=True,
+        )
+    except Exception as exc:
+        logger.warning("Failed to record revoked token: %s", exc)
 
 
 def generate_totp(secret: str, time_step: int = 30, digits: int = 6, for_time: float = None) -> str:
@@ -1061,10 +1406,24 @@ class UserOut(BaseModel):
     name: str
     picture: Optional[str] = None
     role: str = "guest"
+    email_verified: Optional[bool] = None
     mfa_required: Optional[bool] = None
     mfa_token: Optional[str] = None
     totp_enabled: Optional[bool] = None
     access_token: Optional[str] = None
+
+
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(min_length=32, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
+
+
+class VerifyEmailIn(BaseModel):
+    token: str = Field(min_length=32, max_length=128)
 
 
 class RegisterIn(BaseModel):
@@ -1086,6 +1445,11 @@ class MfaVerifyIn(BaseModel):
 
 
 class MfaSetupIn(BaseModel):
+    code: str = Field(min_length=6, max_length=6)
+
+
+class MfaDisableIn(BaseModel):
+    password: str = Field(min_length=1, max_length=128)
     code: str = Field(min_length=6, max_length=6)
 
 
@@ -1114,7 +1478,31 @@ async def _user_from_jwt(token: str):
         return None
     if payload.get("type") != "access":
         return None
-    return await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if await _is_token_revoked(payload.get("jti")):
+        return None
+    user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
+    if not user:
+        return None
+    valid_after = user.get("tokens_valid_after")
+    if valid_after and payload.get("iat"):
+        try:
+            cutoff = datetime.fromisoformat(valid_after) if isinstance(valid_after, str) else valid_after
+            if cutoff.tzinfo is None:
+                cutoff = cutoff.replace(tzinfo=timezone.utc)
+            if float(payload["iat"]) < cutoff.timestamp():
+                return None
+        except Exception:
+            pass
+    return user
+
+
+async def _try_current_user(request: Optional[Request]) -> Optional[dict]:
+    if request is None:
+        return None
+    try:
+        return await get_current_user(request)
+    except HTTPException:
+        return None
 
 
 async def get_current_user(request: Request) -> dict:
@@ -1130,13 +1518,37 @@ async def get_current_user(request: Request) -> dict:
 
 
 @api_router.post("/auth/register", response_model=UserOut)
-async def register(payload: RegisterIn, response: Response, _rl=Depends(rate_limit("register"))):
+async def register(payload: RegisterIn, request: Request, response: Response, _rl=Depends(rate_limit("register"))):
     email = payload.email.lower()
     if await db.users.find_one({"email": email}):
         raise HTTPException(status_code=409, detail="An account with this email already exists. Please log in.")
+    now = datetime.now(timezone.utc)
     user = {"user_id": f"user_{uuid.uuid4().hex[:12]}", "email": email, "name": payload.name.strip(),
-            "password_hash": hash_password(payload.password), "role": "guest", "created_at": datetime.now(timezone.utc).isoformat()}
+            "password_hash": hash_password(payload.password), "role": "guest", "email_verified": False,
+            "created_at": now.isoformat()}
     await db.users.insert_one(user)
+    try:
+        raw_verify = secrets.token_urlsafe(32)
+        await db.email_verifications.insert_one({
+            "token_hash": _token_hash(raw_verify),
+            "user_id": user["user_id"],
+            "email": email,
+            "used": False,
+            "expires_at": now + timedelta(hours=24),
+            "created_at": now.isoformat(),
+        })
+        verify_url = f"{_trusted_frontend_origin(request)}/verify-email?token={raw_verify}"
+        if verify_url.startswith("https://"):
+            rows = _email_row("Account", escape(email))
+            rows += _email_row("Action", f'<a href="{escape(verify_url)}" style="color:#141414">Verify your email address</a>')
+            rows += _email_row("Expires", "This link is valid for 24 hours.")
+            await send_email(
+                to=email,
+                subject="Verify your BDS Marvel account email",
+                html=_email_shell("ACCOUNT VERIFICATION", f"Welcome, {escape(user['name'].split()[0])}", rows, "account registration"),
+            )
+    except Exception as exc:
+        logger.warning("Account created for %s but verification email skipped/failed: %s", _mask_email(email), exc)
     access_token = _issue_jwt(response, user["user_id"])
     return UserOut(**user, access_token=access_token)
 
@@ -1193,6 +1605,11 @@ async def login(payload: LoginIn, request: Request, response: Response, _rl=Depe
                 update = {"count": count, "locked_until": (now + timedelta(minutes=15)).isoformat() if count >= 5 else None,
                           "updated_at": now}
                 await db.login_attempts.update_one({"identifier": identifier}, {"$set": update}, upsert=True)
+                acct_count = (acct or {}).get("count", 0) + 1
+                await db.login_attempts.update_one({"identifier": f"acct:{email}"}, {"$set": {
+                    "count": 0 if acct_count >= 20 else acct_count,
+                    "locked_until": (now + timedelta(minutes=15)).isoformat() if acct_count >= 20 else None,
+                    "updated_at": now}}, upsert=True)
                 raise HTTPException(status_code=401, detail="Invalid two-factor authentication code.")
 
     await db.login_attempts.delete_many({"identifier": {"$in": [identifier, f"acct:{email}"]}})
@@ -1204,7 +1621,7 @@ async def login(payload: LoginIn, request: Request, response: Response, _rl=Depe
 
 
 @api_router.post("/auth/mfa-verify", response_model=UserOut)
-async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response):
+async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response, _rl=Depends(rate_limit("mfa_verify", max_requests=20, window_seconds=900))):
     try:
         decoded = jwt.decode(payload.mfa_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         if decoded.get("type") != "mfa_pending":
@@ -1212,6 +1629,9 @@ async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response)
         user_id = decoded.get("sub")
     except Exception:
         raise HTTPException(status_code=401, detail="MFA session expired. Please sign in again.")
+
+    if decoded.get("jti") and callable(globals().get("_is_token_revoked")) and await globals()["_is_token_revoked"](decoded.get("jti")):
+        raise HTTPException(status_code=401, detail="MFA session already used. Please sign in again.")
 
     user = await db.users.find_one({"user_id": user_id}, {"_id": 0})
     if not user:
@@ -1241,7 +1661,23 @@ async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response)
         update = {"count": count, "locked_until": (now + timedelta(minutes=15)).isoformat() if count >= 5 else None,
                   "updated_at": now}
         await db.login_attempts.update_one({"identifier": identifier}, {"$set": update}, upsert=True)
+        acct_count = (acct or {}).get("count", 0) + 1
+        await db.login_attempts.update_one({"identifier": f"acct:{email}"}, {"$set": {
+            "count": 0 if acct_count >= 20 else acct_count,
+            "locked_until": (now + timedelta(minutes=15)).isoformat() if acct_count >= 20 else None,
+            "updated_at": now}}, upsert=True)
         raise HTTPException(status_code=401, detail="Invalid two-factor authentication code.")
+
+    # Prevent single-step TOTP replay and single-use MFA token replay
+    current_step = int(time.time() // 30)
+    if user.get("last_totp_step") == current_step and user.get("last_totp_code") == payload.totp_code.strip():
+        raise HTTPException(status_code=401, detail="This verification code has already been used. Wait for the next code.")
+    await db.users.update_one(
+        {"user_id": user_id},
+        {"$set": {"last_totp_step": current_step, "last_totp_code": payload.totp_code.strip()}},
+    )
+    if callable(globals().get("_revoke_jwt_token")):
+        await globals()["_revoke_jwt_token"](payload.mfa_token)
 
     await db.login_attempts.delete_many({"identifier": {"$in": [identifier, f"acct:{email}"]}})
     access_token = _issue_jwt(response, user["user_id"])
@@ -1297,10 +1733,125 @@ async def _alert_new_admin_device(request: Request):
         logger.error("New-device admin alert email failed: %s", exc)
 
 
+@api_router.post("/auth/forgot-password")
+async def forgot_password(payload: ForgotPasswordIn, request: Request, _rl=Depends(rate_limit("forgot_password", max_requests=5, window_seconds=900))):
+    """Anti-enumeration password reset request for guest accounts (admin rotation remains CLI-only)."""
+    generic = {"ok": True, "message": "If an account exists for that email, a password reset link has been sent."}
+    email = payload.email.lower()
+    user = await db.users.find_one({"email": email}, {"_id": 0})
+    if not user or user.get("role") == "admin":
+        return generic
+    now = datetime.now(timezone.utc)
+    raw_token = secrets.token_urlsafe(32)
+    await db.password_resets.delete_many({"user_id": user["user_id"], "used": False})
+    await db.password_resets.insert_one({
+        "token_hash": _token_hash(raw_token),
+        "user_id": user["user_id"],
+        "email": email,
+        "used": False,
+        "expires_at": now + timedelta(minutes=30),
+        "created_at": now.isoformat(),
+    })
+    reset_url = f"{_trusted_frontend_origin(request)}/reset-password?token={raw_token}"
+    if reset_url.startswith("https://"):
+        try:
+            rows = _email_row("Account", escape(email))
+            rows += _email_row("Reset link", f'<a href="{escape(reset_url)}" style="color:#141414">Choose a new password</a>')
+            rows += _email_row("Valid for", "30 minutes (single use). If you did not request this, you can safely ignore this email.")
+            await send_email(
+                to=email,
+                subject="Reset your BDS Marvel password",
+                html=_email_shell("PASSWORD RESET", "Password reset request", rows, "account security"),
+            )
+        except Exception as exc:
+            logger.error("Password reset email dispatch failed for %s: %s", _mask_email(email), exc)
+    logger.info("Password reset token generated for %s", _mask_email(email))
+    return generic
+
+
+@api_router.post("/auth/reset-password")
+async def reset_password(payload: ResetPasswordIn, response: Response, _rl=Depends(rate_limit("reset_password", max_requests=10, window_seconds=900))):
+    now = datetime.now(timezone.utc)
+    record = await db.password_resets.find_one_and_update(
+        {"token_hash": _token_hash(payload.token.strip()), "used": False, "expires_at": {"$gt": now}},
+        {"$set": {"used": True, "used_at": now.isoformat()}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not record:
+        raise HTTPException(status_code=400, detail="Reset link is invalid or has expired. Please request a new one.")
+    user = await db.users.find_one({"user_id": record["user_id"]}, {"_id": 0})
+    if not user or user.get("role") == "admin":
+        raise HTTPException(status_code=400, detail="Reset link is invalid or has expired.")
+    await db.users.update_one(
+        {"user_id": user["user_id"]},
+        {"$set": {
+            "password_hash": hash_password(payload.password),
+            "tokens_valid_after": now.isoformat(),
+            "password_updated_at": now.isoformat(),
+        }},
+    )
+    await db.user_sessions.delete_many({"user_id": user["user_id"]})
+    await db.login_attempts.delete_many({"identifier": f"acct:{user['email'].lower()}"})
+    for key in ("access_token", "refresh_token", "session_token"):
+        response.delete_cookie(key, path="/", secure=True, samesite="none")
+    logger.info("Password reset completed and active sessions revoked for user %s", user["user_id"])
+    return {"ok": True, "message": "Password updated. Please sign in with your new password."}
+
+
+@api_router.post("/auth/verify-email")
+async def verify_email(payload: VerifyEmailIn, _rl=Depends(rate_limit("verify_email", max_requests=15, window_seconds=900))):
+    now = datetime.now(timezone.utc)
+    record = await db.email_verifications.find_one_and_update(
+        {"token_hash": _token_hash(payload.token.strip()), "used": False, "expires_at": {"$gt": now}},
+        {"$set": {"used": True, "used_at": now.isoformat()}},
+        return_document=ReturnDocument.AFTER,
+    )
+    if not record:
+        raise HTTPException(status_code=400, detail="Verification link is invalid or has expired.")
+    await db.users.update_one(
+        {"user_id": record["user_id"]},
+        {"$set": {"email_verified": True, "email_verified_at": now.isoformat()}},
+    )
+    return {"ok": True, "message": "Your email address has been verified."}
+
+
+@api_router.post("/auth/resend-verification")
+async def resend_verification(request: Request, user: dict = Depends(get_current_user), _rl=Depends(rate_limit("resend_verify", max_requests=3, window_seconds=900))):
+    if user.get("email_verified"):
+        return {"ok": True, "message": "Your email address is already verified."}
+    now = datetime.now(timezone.utc)
+    raw_verify = secrets.token_urlsafe(32)
+    await db.email_verifications.delete_many({"user_id": user["user_id"], "used": False})
+    await db.email_verifications.insert_one({
+        "token_hash": _token_hash(raw_verify),
+        "user_id": user["user_id"],
+        "email": user["email"],
+        "used": False,
+        "expires_at": now + timedelta(hours=24),
+        "created_at": now.isoformat(),
+    })
+    verify_url = f"{_trusted_frontend_origin(request)}/verify-email?token={raw_verify}"
+    if verify_url.startswith("https://"):
+        try:
+            rows = _email_row("Account", escape(user["email"]))
+            rows += _email_row("Action", f'<a href="{escape(verify_url)}" style="color:#141414">Verify your email address</a>')
+            rows += _email_row("Expires", "This link is valid for 24 hours.")
+            await send_email(
+                to=user["email"],
+                subject="Verify your BDS Marvel account email",
+                html=_email_shell("ACCOUNT VERIFICATION", "Confirm your email address", rows, "account security"),
+            )
+        except Exception as exc:
+            logger.error("Resend verification email failed for %s: %s", _mask_email(user["email"]), exc)
+    return {"ok": True, "message": "Verification email sent. Please check your inbox."}
+
+
 @api_router.post("/auth/session", response_model=UserOut)
-async def google_session(payload: SessionIn, response: Response):
+async def google_session(payload: SessionIn, response: Response, _rl=Depends(rate_limit("oauth_session", max_requests=20, window_seconds=900))):
+    if not OAUTH_SESSION_URL:
+        raise HTTPException(status_code=503, detail="Google sign-in is not configured on this server. Please use email and password.")
     async with httpx.AsyncClient(timeout=20) as http:
-        resp = await http.get(EMERGENT_SESSION_URL, headers={"X-Session-ID": payload.session_id})
+        resp = await http.get(OAUTH_SESSION_URL, headers={"X-Session-ID": payload.session_id})
     if resp.status_code != 200:
         raise HTTPException(status_code=401, detail="Google sign-in failed. Please try again.")
     data = resp.json()
@@ -1310,11 +1861,11 @@ async def google_session(payload: SessionIn, response: Response):
         if existing.get("role") == "admin":
             raise HTTPException(status_code=403, detail="Admin accounts must sign in via the Owner Security Gate.")
         user_id = existing["user_id"]
-        await db.users.update_one({"user_id": user_id}, {"$set": {"name": existing.get("name") or data.get("name"), "picture": data.get("picture")}})
+        await db.users.update_one({"user_id": user_id}, {"$set": {"name": existing.get("name") or data.get("name"), "picture": data.get("picture"), "email_verified": True}})
     else:
         user_id = f"user_{uuid.uuid4().hex[:12]}"
         await db.users.insert_one({"user_id": user_id, "email": email, "name": data.get("name") or email, "picture": data.get("picture"),
-                                   "role": "guest", "created_at": datetime.now(timezone.utc).isoformat()})
+                                   "role": "guest", "email_verified": True, "created_at": datetime.now(timezone.utc).isoformat()})
     await db.user_sessions.insert_one({"user_id": user_id, "session_token": data["session_token"],
                                        "expires_at": datetime.now(timezone.utc) + timedelta(days=7),
                                        "created_at": datetime.now(timezone.utc).isoformat()})
@@ -1328,12 +1879,64 @@ async def me(user: dict = Depends(get_current_user)):
     return UserOut(**user)
 
 
+@api_router.get("/auth/me/export")
+async def export_my_data(user: dict = Depends(get_current_user), _rl=Depends(rate_limit("data_export", max_requests=5, window_seconds=3600))):
+    """Data Principal right to access/export personal data (DPDP Act 2023 / GDPR Art. 15/20)."""
+    profile = {
+        "user_id": user.get("user_id"),
+        "email": user.get("email"),
+        "name": user.get("name"),
+        "role": user.get("role", "guest"),
+        "created_at": user.get("created_at"),
+    }
+    bookings = await db.bookings.find({"user_id": user["user_id"]}, {"_id": 0}).sort("created_at", -1).to_list(500)
+    return {
+        "exported_at": datetime.now(timezone.utc).isoformat(),
+        "profile": profile,
+        "bookings": bookings,
+    }
+
+
+@api_router.delete("/auth/me")
+async def delete_my_account(request: Request, response: Response, user: dict = Depends(get_current_user)):
+    """Data Principal right to erasure while preserving anonymized statutory financial records."""
+    if user.get("role") == "admin":
+        raise HTTPException(status_code=403, detail="Admin accounts cannot be self-deleted. Use administrative handover procedures.")
+    uid = user["user_id"]
+    now_iso = datetime.now(timezone.utc).isoformat()
+    # Preserve booking & financial ledger rows required for accounting/tax compliance, but scrub direct PII.
+    await db.bookings.update_many(
+        {"user_id": uid},
+        {"$set": {
+            "name": "Deleted User",
+            "email": "redacted@deleted.local",
+            "phone": "redacted",
+            "message": None,
+            "user_deleted_at": now_iso,
+        }},
+    )
+    await db.user_sessions.delete_many({"user_id": uid})
+    await db.users.delete_one({"user_id": uid})
+    auth_header = request.headers.get("Authorization", "")
+    bearer = auth_header[7:] if auth_header.startswith("Bearer ") else None
+    for tok in (request.cookies.get("access_token"), request.cookies.get("refresh_token"), bearer):
+        await _revoke_jwt_token(tok)
+    for key in ("access_token", "refresh_token", "session_token"):
+        response.delete_cookie(key, path="/", secure=True, samesite="none")
+    logger.info("User account %s deleted and booking PII anonymized", uid)
+    return {"ok": True, "message": "Your account has been deleted and personal contact details anonymized."}
+
+
 @api_router.get("/config")
 async def public_config():
+    oauth_url = globals().get("OAUTH_LOGIN_URL") or ""
+    oauth_session = globals().get("OAUTH_SESSION_URL") or ""
     return {
         "brand_name": "BDS Marvel",
         "payments_enabled": bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET),
         "email_configured": bool(EMAIL_KEY),
+        "google_oauth_enabled": bool(oauth_session and oauth_url),
+        "google_oauth_url": oauth_url if (oauth_session and oauth_url) else None,
     }
 
 
@@ -1342,45 +1945,58 @@ async def auth_status(request: Request, response: Response):
     """Quiet session probe: always 200. Returns {"user": UserOut|null, "payments_enabled": bool}.
     Silently refreshes the access cookie when it is expired but the refresh token is valid."""
     payments_enabled = bool(RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET)
+    oauth_enabled = bool(OAUTH_SESSION_URL and OAUTH_LOGIN_URL)
+    extra = {
+        "payments_enabled": payments_enabled,
+        "google_oauth_enabled": oauth_enabled,
+        "google_oauth_url": OAUTH_LOGIN_URL if oauth_enabled else None,
+    }
     try:
         user = await get_current_user(request)
-        return {"user": UserOut(**user).model_dump(), "payments_enabled": payments_enabled}
+        return {"user": UserOut(**user).model_dump(), **extra}
     except HTTPException:
         pass
     token = request.cookies.get("refresh_token")
     if token:
         try:
             payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
-            if payload.get("type") == "refresh":
+            if payload.get("type") == "refresh" and not await _is_token_revoked(payload.get("jti")):
                 user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "password_hash": 0})
-                if user:
-                    access = _jwt(payload["sub"], "access", timedelta(days=1))
-                    _set_cookie(response, "access_token", access, 86400)
-                    return {"user": UserOut(**user).model_dump(), "payments_enabled": payments_enabled, "access_token": access}
+                if user and not _token_issued_before_cutoff(payload, user):
+                    access = _jwt(payload["sub"], "access", timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS))
+                    _set_cookie(response, "access_token", access, ACCESS_TOKEN_TTL_SECONDS)
+                    return {"user": UserOut(**user).model_dump(), "access_token": access, **extra}
         except jwt.InvalidTokenError:
             pass
-    return {"user": None, "payments_enabled": payments_enabled}
+    return {"user": None, **extra}
 
 
 @api_router.post("/auth/refresh")
-async def refresh(request: Request, response: Response):
+async def refresh(request: Request, response: Response, _rl=Depends(rate_limit("auth_refresh", max_requests=60, window_seconds=900))):
     token = request.cookies.get("refresh_token")
     try:
         payload = jwt.decode(token or "", JWT_SECRET, algorithms=[JWT_ALGORITHM])
     except jwt.InvalidTokenError:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
-    if payload.get("type") != "refresh" or not await db.users.find_one({"user_id": payload["sub"]}, {"_id": 1}):
+    if payload.get("type") != "refresh" or await _is_token_revoked(payload.get("jti")):
         raise HTTPException(status_code=401, detail="Invalid refresh token")
-    access = _jwt(payload["sub"], "access", timedelta(days=1))
-    _set_cookie(response, "access_token", access, 86400)
+    user = await db.users.find_one({"user_id": payload["sub"]}, {"_id": 0, "tokens_valid_after": 1})
+    if not user or _token_issued_before_cutoff(payload, user):
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+    access = _jwt(payload["sub"], "access", timedelta(seconds=ACCESS_TOKEN_TTL_SECONDS))
+    _set_cookie(response, "access_token", access, ACCESS_TOKEN_TTL_SECONDS)
     return {"ok": True, "access_token": access}
 
 
 @api_router.post("/auth/logout")
 async def logout(request: Request, response: Response):
-    token = request.cookies.get("session_token")
-    if token:
-        await db.user_sessions.delete_one({"session_token": token})
+    auth_header = request.headers.get("Authorization", "")
+    bearer = auth_header[7:] if auth_header.startswith("Bearer ") else None
+    for session_tok in (request.cookies.get("session_token"), bearer):
+        if session_tok:
+            await db.user_sessions.delete_one({"session_token": session_tok})
+    for jwt_tok in (request.cookies.get("access_token"), request.cookies.get("refresh_token"), bearer):
+        await _revoke_jwt_token(jwt_tok)
     for key in ("access_token", "refresh_token", "session_token"):
         response.delete_cookie(key, path="/", secure=True, samesite="none")
     return {"ok": True}
@@ -1475,6 +2091,12 @@ async def create_stay_booking(payload: StayBookingCreate, request: Request, user
     nightly = max(0, int(stay_record["nightly"]))
     capacity = max(1, int(stay_record["guests"]))
     mode = "instant" if stay_record.get("booking_mode") == "instant" else "request"
+    # Prevent bypassing online payment when Razorpay is configured for instant bookings
+    if mode == "instant" and globals().get("RAZORPAY_KEY_ID") and globals().get("RAZORPAY_KEY_SECRET"):
+        raise HTTPException(
+            status_code=402,
+            detail="Online payment is required for instant bookings. Use /api/stays/payments/orders.",
+        )
     try:
         check_in = datetime.strptime(payload.check_in, "%Y-%m-%d").date()
         check_out = datetime.strptime(payload.check_out, "%Y-%m-%d").date()
@@ -1552,6 +2174,7 @@ class PaymentOrderCreate(BaseModel):
     email: EmailStr
     phone: str = Field(min_length=5, max_length=40)
     message: Optional[str] = Field(default=None, max_length=2000)
+    idempotency_key: Optional[str] = Field(default=None, max_length=120)
 
 
 class PaymentVerifyIn(BaseModel):
@@ -1563,7 +2186,26 @@ class PaymentVerifyIn(BaseModel):
 
 @api_router.post("/stays/payments/orders", status_code=201)
 async def create_stay_payment_order(payload: PaymentOrderCreate, request: Request, user: dict = Depends(get_current_user)):
-    stay_record = await db.stays.find_one({"$or": [{"slug": payload.stay_slug}, {"name": payload.stay_slug}]}, {"_id": 0})
+    if callable(globals().get("rate_limit")):
+        await rate_limit("payment_orders", max_requests=20, window_seconds=600)(request)
+    idem_key = (
+        (getattr(payload, "idempotency_key", None) or "").strip()
+        or (request.headers.get("idempotency-key") or request.headers.get("Idempotency-Key") or "").strip()
+    )[:120] or None
+    if idem_key:
+        existing_bk = await db.bookings.find_one({"user_id": user["user_id"], "idempotency_key": idem_key}, {"_id": 0})
+        if existing_bk:
+            if existing_bk.get("payment_provider") == "razorpay" and existing_bk.get("razorpay_order_id"):
+                return {
+                    "booking": existing_bk,
+                    "order_id": existing_bk["razorpay_order_id"],
+                    "amount": int(existing_bk.get("total", 0)) * 100,
+                    "currency": "INR",
+                    "key_id": RAZORPAY_KEY_ID,
+                    "payment_required": True,
+                }
+            return {"booking": existing_bk, "payment_required": False}
+    stay_record = await db.stays.find_one({"$or": [{"slug": payload.stay_slug}, {"name": payload.stay_slug}], "is_active": {"$ne": False}}, {"_id": 0})
     if not stay_record:
         try:
             catalogue = json.loads((ROOT_DIR / "stays.json").read_text())
@@ -1626,6 +2268,7 @@ async def create_stay_payment_order(payload: PaymentOrderCreate, request: Reques
                 "email": payload.email,
                 "phone": payload.phone,
                 "message": payload.message,
+                **({"idempotency_key": idem_key} if idem_key else {}),
                 "created_at": datetime.now(timezone.utc).isoformat(),
             }
             await db.bookings.insert_one(data)
@@ -1685,6 +2328,7 @@ async def create_stay_payment_order(payload: PaymentOrderCreate, request: Reques
             "email": payload.email,
             "phone": payload.phone,
             "message": payload.message,
+            **({"idempotency_key": idem_key} if idem_key else {}),
             "created_at": datetime.now(timezone.utc).isoformat(),
         }
         await db.bookings.insert_one(data)
@@ -1703,12 +2347,17 @@ async def create_stay_payment_order(payload: PaymentOrderCreate, request: Reques
 
 @api_router.post("/stays/payments/verify")
 async def verify_stay_payment(payload: PaymentVerifyIn, request: Request, user: dict = Depends(get_current_user)):
+    if callable(globals().get("rate_limit")):
+        await rate_limit("payment_verify", max_requests=30, window_seconds=600)(request)
     if not RAZORPAY_KEY_SECRET:
         raise HTTPException(status_code=503, detail="Online payment is not configured.")
 
     target = await db.bookings.find_one({"id": payload.booking_id, "user_id": user["user_id"]}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Booking not found.")
+
+    if target.get("status") in ("cancelled", "declined") or target.get("payment_status") == "refunded":
+        raise HTTPException(status_code=409, detail="This booking is no longer active.")
 
     if target.get("razorpay_order_id") != payload.razorpay_order_id or target.get("payment_provider") != "razorpay":
         raise HTTPException(status_code=400, detail="Payment order does not match this stay.")
@@ -1736,8 +2385,15 @@ async def verify_stay_payment(payload: PaymentVerifyIn, request: Request, user: 
         logger.error("Razorpay payment verification request failed: %s", e)
         raise HTTPException(status_code=502, detail="Could not verify payment with processor.")
 
-    if payment_info.get("order_id") != payload.razorpay_order_id or int(payment_info.get("amount", 0)) != target["total"] * 100:
-        raise HTTPException(status_code=400, detail="Payment amount or order does not match this stay.")
+    rp_status = str(payment_info.get("status", "")).lower()
+    rp_currency = str(payment_info.get("currency") or "INR").upper()
+    if (
+        payment_info.get("order_id") != payload.razorpay_order_id
+        or int(payment_info.get("amount", 0)) != int(target["total"]) * 100
+        or rp_status not in ("captured", "authorized")
+        or rp_currency != "INR"
+    ):
+        raise HTTPException(status_code=400, detail="Payment status, currency, amount or order does not match this stay.")
 
     lock_id = await _with_booking_lock(target["stay_slug"], payload.booking_id)
     try:
@@ -1810,7 +2466,15 @@ async def razorpay_webhook(request: Request):
         payment_id = payment_entity.get("id")
         if order_id:
             target = await db.bookings.find_one({"razorpay_order_id": order_id}, {"_id": 0})
-            if target and target.get("payment_status") != "paid":
+            if target and target.get("payment_status") not in ("paid", "paid_conflict", "refunded"):
+                # Validate paid amount & currency when present in webhook payload
+                if "amount" in payment_entity and target.get("total") is not None:
+                    if int(payment_entity.get("amount", -1)) != int(target["total"]) * 100:
+                        logger.error("Webhook amount mismatch for booking %s: got %s expected %s", target["id"], payment_entity.get("amount"), int(target["total"]) * 100)
+                        return {"status": "ignored", "reason": "amount_mismatch"}
+                if "currency" in payment_entity and str(payment_entity.get("currency", "")).upper() != "INR":
+                    logger.error("Webhook currency mismatch for booking %s: got %s", target["id"], payment_entity.get("currency"))
+                    return {"status": "ignored", "reason": "currency_mismatch"}
                 lock_id = await _with_booking_lock(target["stay_slug"], target["id"])
                 try:
                     clash = await _confirmed_overlap(target["stay"], target["check_in"], target["check_out"], exclude_id=target["id"])
@@ -1915,9 +2579,9 @@ async def admin_2fa_enable(payload: MfaSetupIn, admin: dict = Depends(require_ad
 
 
 @api_router.post("/admin/2fa/disable")
-async def admin_2fa_disable(payload: dict, admin: dict = Depends(require_admin), request: Request = None):
-    code = payload.get("code", "")
-    password = payload.get("password", "")
+async def admin_2fa_disable(payload: "MfaDisableIn", admin: dict = Depends(require_admin), request: Request = None):
+    code = payload.code if hasattr(payload, "code") else payload.get("code", "")
+    password = payload.password if hasattr(payload, "password") else payload.get("password", "")
     user = await db.users.find_one({"user_id": admin["user_id"]})
     if not user or not verify_password(password, user.get("password_hash", "")):
         raise HTTPException(status_code=401, detail="Incorrect password.")
@@ -1926,9 +2590,14 @@ async def admin_2fa_disable(payload: dict, admin: dict = Depends(require_admin),
         raise HTTPException(status_code=400, detail="Invalid two-factor verification code.")
     await db.users.update_one(
         {"user_id": admin["user_id"]},
-        {"$set": {"totp_enabled": False}}
+        {"$set": {"totp_enabled": False}, "$unset": {"totp_secret": "", "temp_totp_secret": ""}}
     )
     await log_admin_action(admin, "disable_2fa", f"user:{admin['user_id']}", request=request)
+    if os.environ.get("ADMIN_TOTP_SECRET"):
+        return {
+            "status": "ok",
+            "message": "Database 2FA cleared, but ADMIN_TOTP_SECRET environment variable still enforces 2FA until removed from host config.",
+        }
     return {"status": "ok", "message": "Two-factor authentication disabled."}
 
 
@@ -1986,12 +2655,14 @@ async def admin_update_booking_status(booking_id: str, payload: AdminStatusUpdat
 
 
 class AdminRefundIn(BaseModel):
-    reason: Optional[str] = "Admin requested refund"
-    amount: Optional[int] = None
+    reason: Optional[str] = Field(default="Admin requested refund", max_length=500)
+    amount: Optional[int] = Field(default=None, gt=0)
 
 
 @api_router.post("/admin/bookings/{booking_id}/refund")
 async def admin_refund_booking(booking_id: str, payload: AdminRefundIn = AdminRefundIn(), admin: dict = Depends(require_admin), request: Request = None):
+    from html import escape as _html_escape
+
     target = await db.bookings.find_one({"id": booking_id}, {"_id": 0})
     if not target:
         raise HTTPException(status_code=404, detail="Booking not found.")
@@ -2000,7 +2671,14 @@ async def admin_refund_booking(booking_id: str, payload: AdminRefundIn = AdminRe
         raise HTTPException(status_code=400, detail="This booking has already been refunded.")
 
     payment_id = target.get("payment_id")
-    refund_amount = payload.amount if payload.amount is not None else target.get("total", 0)
+    booking_total = int(target.get("total") or 0)
+    refund_amount = int(payload.amount) if payload.amount is not None else booking_total
+    if refund_amount <= 0:
+        raise HTTPException(status_code=422, detail="Refund amount must be greater than zero.")
+    if booking_total > 0 and refund_amount > booking_total:
+        raise HTTPException(status_code=422, detail=f"Refund amount cannot exceed booking total (₹{booking_total:,}).")
+    if RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET and payment_id and target.get("payment_status") not in ("paid", "paid_conflict", "refund_failed"):
+        raise HTTPException(status_code=400, detail="Booking payment is not in a refundable state.")
     refund_id = None
     refund_status = "refunded"
     refund_error = None
@@ -2054,11 +2732,18 @@ async def admin_refund_booking(booking_id: str, payload: AdminRefundIn = AdminRe
 
     try:
         if target.get("email"):
+            safe_stay = _html_escape(str(target.get("stay", "BDS Marvel")))
+            safe_name = _html_escape(str(target.get("name", "Guest")))
+            safe_ref = _html_escape(str(target.get("reference", "")))
             refund_subj = f"Refund issued for your stay at {target.get('stay', 'BDS Marvel')}"
-            refund_body = f"<p>Hello {target.get('name', 'Guest')},</p><p>A refund of ₹{refund_amount:,} has been initiated for your booking reference <b>{target.get('reference')}</b>.</p><p>Refunds typically reflect in your bank account or payment method within 5–7 working days.</p>"
+            refund_body = (
+                f"<p>Hello {safe_name},</p>"
+                f"<p>A refund of ₹{refund_amount:,} has been initiated for your booking reference <b>{safe_ref}</b> ({safe_stay}).</p>"
+                "<p>Refunds typically reflect in your bank account or payment method within 5–7 working days.</p>"
+            )
             await send_email(to=target["email"], subject=refund_subj, html=refund_body)
     except Exception as e:
-        logger.error("Failed to send refund email to %s: %s", target.get("email"), e)
+        logger.error("Failed to send refund email for booking %s: %s", booking_id, e)
 
     return await db.bookings.find_one({"id": booking_id}, {"_id": 0})
 
@@ -2165,9 +2850,13 @@ class StudioPublishIn(BaseModel):
 # --- Catalogue inventory endpoints ---
 
 @api_router.get("/catalogue")
-async def list_catalogue(brand: Optional[str] = None, category: Optional[str] = None, q: Optional[str] = None, all: bool = False):
+async def list_catalogue(brand: Optional[str] = None, category: Optional[str] = None, q: Optional[str] = None, all: bool = False, request: Request = None):
+    include_inactive = False
+    if all and callable(globals().get("_try_current_user")):
+        caller = await globals()["_try_current_user"](request)
+        include_inactive = bool(caller and caller.get("role") == "admin")
     query = {}
-    if not all:
+    if not include_inactive:
         query["is_active"] = {"$ne": False}
     if brand and brand != "All":
         query["brand"] = brand
@@ -2178,7 +2867,7 @@ async def list_catalogue(brand: Optional[str] = None, category: Optional[str] = 
         query["$or"] = [{"name": rgx}, {"slug": rgx}, {"desc": rgx}, {"material": rgx}, {"product": rgx}]
 
     docs = await db.catalogue.find(query, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    if not docs and not query:
+    if not docs and not (brand or category or q):
         try:
             docs = json.loads((ROOT_DIR / "catalogue_seed.json").read_text())
         except Exception:
@@ -2187,8 +2876,13 @@ async def list_catalogue(brand: Optional[str] = None, category: Optional[str] = 
 
 
 @api_router.get("/catalogue/{slug}")
-async def get_catalogue_item(slug: str):
-    doc = await db.catalogue.find_one({"$or": [{"slug": slug}, {"id": slug}]}, {"_id": 0})
+async def get_catalogue_item(slug: str, request: Request = None):
+    caller = await globals()["_try_current_user"](request) if callable(globals().get("_try_current_user")) else None
+    is_admin = bool(caller and caller.get("role") == "admin")
+    query = {"$or": [{"slug": slug}, {"id": slug}]}
+    if not is_admin:
+        query["is_active"] = {"$ne": False}
+    doc = await db.catalogue.find_one(query, {"_id": 0})
     if not doc:
         try:
             seed = json.loads((ROOT_DIR / "catalogue_seed.json").read_text())
@@ -2249,9 +2943,13 @@ async def admin_delete_catalogue_item(identifier: str, _: dict = Depends(require
 # --- Airbnb stays endpoints ---
 
 @api_router.get("/stays")
-async def list_stays(tier: Optional[str] = None, q: Optional[str] = None, all: bool = False):
+async def list_stays(tier: Optional[str] = None, q: Optional[str] = None, all: bool = False, request: Request = None):
+    include_inactive = False
+    if all and callable(globals().get("_try_current_user")):
+        caller = await globals()["_try_current_user"](request)
+        include_inactive = bool(caller and caller.get("role") == "admin")
     query = {}
-    if not all:
+    if not include_inactive:
         query["is_active"] = {"$ne": False}
     if tier and tier != "All":
         query["tier"] = tier
@@ -2260,7 +2958,7 @@ async def list_stays(tier: Optional[str] = None, q: Optional[str] = None, all: b
         query["$or"] = [{"name": rgx}, {"slug": rgx}, {"location": rgx}, {"city": rgx}, {"description": rgx}]
 
     docs = await db.stays.find(query, {"_id": 0}).sort("nightly", -1).to_list(500)
-    if not docs and not query:
+    if not docs and not (tier or q):
         try:
             docs = json.loads((ROOT_DIR / "stays_seed.json").read_text())
         except Exception:
@@ -2269,8 +2967,13 @@ async def list_stays(tier: Optional[str] = None, q: Optional[str] = None, all: b
 
 
 @api_router.get("/stays/{slug}")
-async def get_stay(slug: str):
-    doc = await db.stays.find_one({"$or": [{"slug": slug}, {"id": slug}]}, {"_id": 0})
+async def get_stay(slug: str, request: Request = None):
+    caller = await globals()["_try_current_user"](request) if callable(globals().get("_try_current_user")) else None
+    is_admin = bool(caller and caller.get("role") == "admin")
+    query = {"$or": [{"slug": slug}, {"id": slug}]}
+    if not is_admin:
+        query["is_active"] = {"$ne": False}
+    doc = await db.stays.find_one(query, {"_id": 0})
     if not doc:
         try:
             seed = json.loads((ROOT_DIR / "stays_seed.json").read_text())
@@ -2343,9 +3046,13 @@ async def admin_delete_stay(identifier: str, _: dict = Depends(require_admin), r
 # --- Projects endpoints ---
 
 @api_router.get("/projects")
-async def list_projects(segment: Optional[str] = None, q: Optional[str] = None, all: bool = False):
+async def list_projects(segment: Optional[str] = None, q: Optional[str] = None, all: bool = False, request: Request = None):
+    include_inactive = False
+    if all and callable(globals().get("_try_current_user")):
+        caller = await globals()["_try_current_user"](request)
+        include_inactive = bool(caller and caller.get("role") == "admin")
     query = {}
-    if not all:
+    if not include_inactive:
         query["is_active"] = {"$ne": False}
     if segment and segment != "All" and segment != "All work":
         query["segment"] = segment
@@ -2354,7 +3061,7 @@ async def list_projects(segment: Optional[str] = None, q: Optional[str] = None, 
         query["$or"] = [{"title": rgx}, {"slug": rgx}, {"category": rgx}, {"location": rgx}, {"description": rgx}]
 
     docs = await db.projects.find(query, {"_id": 0}).sort("year", -1).to_list(500)
-    if not docs and not query:
+    if not docs and not (segment or q):
         try:
             docs = json.loads((ROOT_DIR / "projects_seed.json").read_text())
         except Exception:
@@ -2363,8 +3070,13 @@ async def list_projects(segment: Optional[str] = None, q: Optional[str] = None, 
 
 
 @api_router.get("/projects/{identifier}")
-async def get_project(identifier: str):
-    doc = await db.projects.find_one({"$or": [{"slug": identifier}, {"id": identifier}]}, {"_id": 0})
+async def get_project(identifier: str, request: Request = None):
+    caller = await globals()["_try_current_user"](request) if callable(globals().get("_try_current_user")) else None
+    is_admin = bool(caller and caller.get("role") == "admin")
+    query = {"$or": [{"slug": identifier}, {"id": identifier}]}
+    if not is_admin:
+        query["is_active"] = {"$ne": False}
+    doc = await db.projects.find_one(query, {"_id": 0})
     if not doc:
         try:
             items = json.loads((ROOT_DIR / "projects_seed.json").read_text())
@@ -2426,6 +3138,8 @@ async def admin_delete_project(identifier: str, _: dict = Depends(require_admin)
 # --- Site content endpoints ---
 
 _site_content_cache = None
+_site_content_cache_ts = 0.0
+_SITE_CONTENT_CACHE_TTL = 60.0
 _site_content_seed = None
 
 def _get_site_content_seed():
@@ -2441,37 +3155,41 @@ def _get_site_content_seed():
 @api_router.get("/content")
 @api_router.get("/site-content")
 async def get_site_content(response: Response):
-    global _site_content_cache
-    if _site_content_cache is not None:
+    global _site_content_cache, _site_content_cache_ts
+    now_mono = time.monotonic()
+    if _site_content_cache is not None and (now_mono - _site_content_cache_ts) < _SITE_CONTENT_CACHE_TTL:
         response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-        return dict(_site_content_cache)
+        return copy.deepcopy(_site_content_cache)
     seed = _get_site_content_seed()
     doc = await db.site_content.find_one({"id": "global_site_content"}, {"_id": 0})
     if not doc:
-        result = seed or {"hero": {}, "approach": [], "clients": [], "divisions": [], "about": {}, "living_studio": {}, "seo": {}}
+        result = copy.deepcopy(seed) if seed else {"hero": {}, "approach": [], "clients": [], "divisions": [], "about": {}, "living_studio": {}, "seo": {}}
         _site_content_cache = result
+        _site_content_cache_ts = now_mono
         response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
-        return result
+        return copy.deepcopy(result)
     for k, v in seed.items():
         if k not in doc or doc[k] is None:
             doc[k] = v
     if "seo" not in doc:
         doc["seo"] = {}
-    _site_content_cache = doc
+    _site_content_cache = copy.deepcopy(doc)
+    _site_content_cache_ts = now_mono
     response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     return doc
 
 
 @api_router.put("/admin/site-content")
 async def update_site_content(payload: SiteContentIn, _: dict = Depends(require_admin), request: Request = None):
-    global _site_content_cache
+    global _site_content_cache, _site_content_cache_ts
     data = payload.model_dump()
     data["id"] = "global_site_content"
     data["updated_at"] = datetime.now(timezone.utc).isoformat()
     await db.site_content.update_one({"id": "global_site_content"}, {"$set": data}, upsert=True)
     await log_admin_action(_, "update_site_content", "site_content:global", request=request)
     saved = await db.site_content.find_one({"id": "global_site_content"}, {"_id": 0})
-    _site_content_cache = saved
+    _site_content_cache = copy.deepcopy(saved)
+    _site_content_cache_ts = time.monotonic()
     return saved
 
 
@@ -2576,6 +3294,9 @@ async def publish_studio_content(payload: StudioPublishIn, admin: dict = Depends
         {"$set": {"id": "draft_site_content", "content": publish_data, "updated_at": now_iso, "updated_by": admin.get("email")}},
         upsert=True
     )
+    global _site_content_cache, _site_content_cache_ts
+    _site_content_cache = None
+    _site_content_cache_ts = 0.0
 
     await log_admin_action(admin, "studio_publish", f"studio:version:{version_id}", {"note": note}, request=request)
     return {
@@ -2623,6 +3344,9 @@ async def rollback_studio_version(version_id: str, admin: dict = Depends(require
         {"$set": {"id": "draft_site_content", "content": restored, "updated_at": now_iso, "updated_by": admin.get("email")}},
         upsert=True
     )
+    global _site_content_cache, _site_content_cache_ts
+    _site_content_cache = None
+    _site_content_cache_ts = 0.0
 
     await log_admin_action(admin, "studio_rollback", f"studio:rollback:{version_id}", {"new_version": new_version_id}, request=request)
     return {
@@ -2688,7 +3412,7 @@ async def admin_upload_media(file: UploadFile = File(...), admin: dict = Depends
     except Exception as exc:
         logger.warning("Local media cache write failed: %s", exc)
     try:
-        put_object(saved_path, data, content_type)
+        await asyncio.to_thread(put_object, saved_path, data, content_type, False)
     except Exception as exc:
         logger.error("Media upload put_object failed: %s", exc)
 
@@ -2752,7 +3476,7 @@ async def delete_admin_media(filename: str, admin: dict = Depends(require_admin)
         except Exception as exc:
             logger.warning("Local delete error: %s", exc)
     try:
-        delete_object(f"{APP_NAME}/media/{filename}")
+        await asyncio.to_thread(delete_object, f"{APP_NAME}/media/{filename}")
     except Exception:
         pass
     await db.media.delete_one({"filename": filename})
@@ -2766,16 +3490,24 @@ async def get_media_file(filename: str):
         raise HTTPException(status_code=400, detail="Invalid filename")
     ext = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     ct = _MIME_TYPES.get(ext, "image/jpeg")
-    local_path = UPLOAD_DIR / filename
-    if local_path.exists() and local_path.is_file():
-        return FileResponse(
-            str(local_path),
-            media_type=ct,
-            headers={"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400"}
-        )
+    headers = {"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400", "X-Content-Type-Options": "nosniff"}
+    if ext == "svg":
+        # Sandbox SVGs so direct navigation cannot execute scripts in the API origin
+        headers["Content-Security-Policy"] = "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'"
+    local_path = (UPLOAD_DIR / filename).resolve()
     try:
-        data, content_type = get_object(f"{APP_NAME}/media/{filename}")
-        return Response(content=data, media_type=content_type, headers={"Cache-Control": "public, max-age=604800, stale-while-revalidate=86400"})
+        local_path.relative_to(UPLOAD_DIR.resolve())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid filename")
+    if local_path.exists() and local_path.is_file():
+        return FileResponse(str(local_path), media_type=ct, headers=headers)
+    try:
+        data, content_type = await asyncio.to_thread(get_object, f"{APP_NAME}/media/{filename}", False)
+        try:
+            local_path.write_bytes(data)
+        except Exception:
+            pass
+        return Response(content=data, media_type=content_type, headers=headers)
     except Exception:
         raise HTTPException(status_code=404, detail="Media file not found")
 
@@ -2800,9 +3532,21 @@ async def startup_auth():
         await db.rate_limits.create_index("expires_at", expireAfterSeconds=0)
         await db.bookings.create_index([("stay", 1), ("status", 1), ("check_in", 1), ("check_out", 1)])
         await db.bookings.create_index([("user_id", 1), ("created_at", -1)])
+        await db.bookings.create_index("id", unique=True)
+        await db.bookings.create_index("razorpay_order_id", sparse=True)
+        await db.bookings.create_index("payment_id", sparse=True)
+        await db.bookings.create_index([("user_id", 1), ("idempotency_key", 1)], sparse=True)
+        await db.revoked_tokens.create_index("jti", unique=True)
+        await db.revoked_tokens.create_index("expires_at", expireAfterSeconds=0)
+        await db.password_resets.create_index("token_hash", unique=True)
+        await db.password_resets.create_index("expires_at", expireAfterSeconds=0)
+        await db.email_verifications.create_index("token_hash", unique=True)
+        await db.email_verifications.create_index("expires_at", expireAfterSeconds=0)
+        await db.audit_logs.create_index([("timestamp", -1)])
         await db.media.create_index("filename", unique=True)
         await db.media.create_index("uploaded_at")
-        await db.site_revisions.create_index("created_at")
+        await db.site_content_versions.create_index("version_id", unique=True)
+        await db.site_content_versions.create_index([("created_at", -1)])
     except Exception as exc:
         logger.warning("Startup database index notice: %s", exc)
 
@@ -2904,48 +3648,59 @@ async def startup_auth():
             logger.error("No admin account exists; refusing to promote or reset %s automatically. Repair the account role explicitly.", admin_email)
 
 
-# Include the router in the main app
+# Include the router in the main app (after all @api_router routes are registered)
 app.include_router(api_router)
 
 cors_env = os.environ.get("CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000")
 ALLOWED_ORIGINS = [o.strip().rstrip("/") for o in cors_env.split(",") if o.strip() and o.strip() != "*"]
+# Optional narrow regex for operator-owned preview deployments (unset by default — never allow arbitrary *.vercel.app)
+_raw_origin_regex = (os.environ.get("CORS_ORIGIN_REGEX") or "").strip()
+ALLOWED_ORIGIN_REGEX = _raw_origin_regex or None
+_COMPILED_ORIGIN_REGEX = re.compile(ALLOWED_ORIGIN_REGEX) if ALLOWED_ORIGIN_REGEX else None
 
 
 def _is_origin_allowed(origin: Optional[str], host: str) -> bool:
     if not origin:
         return True
     origin_clean = origin.strip().rstrip("/")
+    parsed = urlparse(origin_clean)
+    if parsed.scheme not in ("https", "http") or not parsed.netloc:
+        return False
     if origin_clean in ALLOWED_ORIGINS:
         return True
-    if urlparse(origin_clean).netloc == host:
+    if _COMPILED_ORIGIN_REGEX and _COMPILED_ORIGIN_REGEX.fullmatch(origin_clean):
         return True
-    netloc = urlparse(origin_clean).netloc.lower()
-    if netloc.endswith(".vercel.app") or netloc in ("localhost:3000", "127.0.0.1:3000"):
+    if host and parsed.netloc.lower() == host.lower():
         return True
-    for allowed in ALLOWED_ORIGINS:
-        allowed_netloc = urlparse(allowed).netloc.lower()
-        if allowed_netloc and (netloc == allowed_netloc or netloc.endswith("." + allowed_netloc)):
-            return True
     return False
 
 
-@api_router.get("/health")
-@app.get("/health")
-async def health_check():
-    return {"status": "ok", "app": "BDS Marvel"}
+def _trusted_host(request: Request) -> str:
+    peer = request.client.host if request.client else ""
+    try:
+        if peer and _is_trusted_proxy(ipaddress.ip_address(peer)):
+            return request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    except ValueError:
+        pass
+    return request.headers.get("host", "")
 
 
 @app.middleware("http")
 async def origin_guard_and_headers(request: Request, call_next):
     cl = request.headers.get("content-length")
     if cl and cl.isdigit():
-        max_bytes = 20 * 1024 * 1024 if request.url.path.endswith("/upload") else 2 * 1024 * 1024
+        if request.url.path.endswith("/admin/media/upload"):
+            max_bytes = 25 * 1024 * 1024
+        elif request.url.path.endswith("/upload"):
+            max_bytes = 15 * 1024 * 1024
+        else:
+            max_bytes = 2 * 1024 * 1024
         if int(cl) > max_bytes:
             return Response(content='{"detail":"Payload too large"}', status_code=413, media_type="application/json")
 
     origin = request.headers.get("origin")
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and origin:
-        host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+        host = _trusted_host(request)
         if not _is_origin_allowed(origin, host):
             return Response(content='{"detail":"Origin not allowed"}', status_code=403, media_type="application/json")
     response = await call_next(request)
@@ -2953,10 +3708,12 @@ async def origin_guard_and_headers(request: Request, call_next):
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
-    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(self 'https://api.razorpay.com')")
+    response.headers.setdefault("Permissions-Policy", 'camera=(), microphone=(), geolocation=(), payment=(self "https://api.razorpay.com")')
     response.headers.setdefault("X-XSS-Protection", "1; mode=block")
-    if request.method == "GET" and (request.url.path == "/api/stays/availability" or request.url.path.startswith("/api/media/")) and response.status_code < 400:
-        response.headers["Cache-Control"] = "public, max-age=86400, stale-while-revalidate=86400"
+    if request.method == "GET" and request.url.path.startswith("/api/media/") and response.status_code < 400:
+        response.headers.setdefault("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+    elif request.method == "GET" and request.url.path in ("/api/content", "/api/site-content") and response.status_code < 400:
+        response.headers.setdefault("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
     else:
         response.headers["Cache-Control"] = "no-store"
     return response
@@ -2966,17 +3723,11 @@ app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
     allow_origins=ALLOWED_ORIGINS,
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
+    allow_origin_regex=ALLOWED_ORIGIN_REGEX,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
 
 @app.on_event("shutdown")
 async def shutdown_db_client():

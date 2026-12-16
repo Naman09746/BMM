@@ -1,8 +1,8 @@
 import { nativeWordPress } from "../wordpress";
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-import { Loader2, Eye, EyeOff } from "lucide-react";
-import { api, useAuth } from "./store";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
+import { Check, Loader2, Eye, EyeOff } from "lucide-react";
+import { api, setAuthToken, useAuth } from "./store";
 
 const GoogleMark = () => <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z" /><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z" /><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z" /><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z" /></svg>;
 
@@ -13,12 +13,31 @@ export function AuthPanel({ onDone, returnTo }) {
   const [showPassword, setShowPassword] = useState(false);
   const [mfaData, setMfaData] = useState(null);
   const [totpCode, setTotpCode] = useState("");
+  const [forgotMode, setForgotMode] = useState(false);
+  const [forgotSent, setForgotSent] = useState("");
   const [status, setStatus] = useState({ busy: false, error: "" });
   const update = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const googleOAuthUrl =
+    (typeof window !== "undefined" && window.__BDS_GOOGLE_OAUTH_URL) ||
+    process.env.REACT_APP_GOOGLE_OAUTH_URL ||
+    "";
   const google = () => {
-    // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
+    if (!googleOAuthUrl) return;
     const redirectUrl = returnTo ? window.location.origin + returnTo : window.location.origin + window.location.pathname + window.location.search;
-    window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;
+    const sep = googleOAuthUrl.includes("?") ? "&" : "?";
+    window.location.href = `${googleOAuthUrl}${sep}redirect=${encodeURIComponent(redirectUrl)}`;
+  };
+  const submitForgot = async (e) => {
+    e.preventDefault();
+    if (!form.email.trim()) { setStatus({ busy: false, error: "Enter your account email address." }); return; }
+    setStatus({ busy: true, error: "" });
+    try {
+      const res = await api("/auth/forgot-password", { method: "POST", body: { email: form.email.trim() } });
+      setForgotSent(res.message || "If an account exists for that email, a password reset link has been sent.");
+      setStatus({ busy: false, error: "" });
+    } catch (err) {
+      setStatus({ busy: false, error: err.message });
+    }
   };
   const submit = async (e) => {
     e.preventDefault();
@@ -109,6 +128,36 @@ export function AuthPanel({ onDone, returnTo }) {
     );
   }
 
+  if (forgotMode) {
+    return (
+      <div className="sx-auth" data-testid="auth-forgot-panel">
+        <h3 style={{ margin: "0 0 8px", fontSize: 18 }}>Reset your password</h3>
+        <p className="sx-note" style={{ margin: "0 0 16px" }}>
+          Enter the email linked to your guest account and we will send a single-use reset link valid for 30 minutes.
+        </p>
+        {forgotSent ? (
+          <div data-testid="auth-forgot-sent">
+            <p className="sx-note" role="status" style={{ marginBottom: 16 }}>{forgotSent}</p>
+            <button type="button" className="sx-btn sx-btn--outline sx-btn--block" onClick={() => { setForgotMode(false); setForgotSent(""); }}>
+              Back to sign in
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={submitForgot} noValidate className="sx-form" data-testid="auth-forgot-form">
+            <label className="sx-field"><span>Email</span><input type="email" value={form.email} onChange={update("email")} autoComplete="email" data-testid="auth-forgot-email" /></label>
+            {status.error && <p className="sx-error" role="alert" data-testid="auth-forgot-error">{status.error}</p>}
+            <button type="submit" className="sx-btn sx-btn--primary sx-btn--block" disabled={status.busy} data-testid="auth-forgot-submit">
+              {status.busy ? <Loader2 size={16} className="sx-spin" /> : null}Send reset link
+            </button>
+            <button type="button" className="sx-btn sx-btn--outline sx-btn--block" style={{ marginTop: 10 }} onClick={() => { setForgotMode(false); setStatus({ busy: false, error: "" }); }}>
+              Back to sign in
+            </button>
+          </form>
+        )}
+      </div>
+    );
+  }
+
   return <div className="sx-auth" data-testid="auth-panel">
     <div className="sx-tabs" role="tablist">
       {[["login", "Log in"], ["register", "Sign up"]].map(([k, l]) => <button type="button" role="tab" key={k} aria-selected={tab === k} className={tab === k ? "is-on" : ""} onClick={() => { setTab(k); setStatus({ busy: false, error: "" }); }} data-testid={`auth-tab-${k}`}>{l}</button>)}
@@ -155,11 +204,108 @@ export function AuthPanel({ onDone, returnTo }) {
       {status.error && <p className="sx-error" role="alert" data-testid="auth-error">{status.error}</p>}
       <button type="submit" className="sx-btn sx-btn--primary sx-btn--block" disabled={status.busy} data-testid="auth-submit">{status.busy ? <Loader2 size={16} className="sx-spin" /> : null}{tab === "login" ? "Continue" : "Create account"}</button>
     </form>
-    {nativeWordPress && <a className="sx-link" href={window.BDS_WORDPRESS.passwordResetUrl}>Forgot your password?</a>}
-    <div className="sx-or"><span>or</span></div>
-    <button type="button" className="sx-btn sx-btn--outline sx-btn--block" onClick={google} data-testid="auth-google"><GoogleMark /> Continue with Google</button>
+    {tab === "login" && (
+      nativeWordPress
+        ? <a className="sx-link" href={window.BDS_WORDPRESS.passwordResetUrl}>Forgot your password?</a>
+        : <button type="button" className="sx-link" style={{ marginTop: 10 }} onClick={() => { setForgotMode(true); setForgotSent(""); setStatus({ busy: false, error: "" }); }} data-testid="auth-forgot-link">Forgot your password?</button>
+    )}
+    {googleOAuthUrl && <>
+      <div className="sx-or"><span>or</span></div>
+      <button type="button" className="sx-btn sx-btn--outline sx-btn--block" onClick={google} data-testid="auth-google"><GoogleMark /> Continue with Google</button>
+    </>}
     <p className="sx-note">Your trip details are saved — you'll come straight back to this step.</p>
   </div>;
+}
+
+export function ResetPasswordPage() {
+  const [params] = useSearchParams();
+  const token = (params.get("token") || "").trim();
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [show, setShow] = useState(false);
+  const [state, setState] = useState({ busy: false, error: "", done: false });
+
+  const submit = async (e) => {
+    e.preventDefault();
+    if (!token) { setState({ busy: false, error: "Reset token is missing from this link.", done: false }); return; }
+    if (password.length < 8) { setState({ busy: false, error: "Password must be at least 8 characters.", done: false }); return; }
+    if (password !== confirm) { setState({ busy: false, error: "Passwords do not match.", done: false }); return; }
+    setState({ busy: true, error: "", done: false });
+    try {
+      await api("/auth/reset-password", { method: "POST", body: { token, password } });
+      setState({ busy: false, error: "", done: true });
+    } catch (err) {
+      setState({ busy: false, error: err.message, done: false });
+    }
+  };
+
+  return (
+    <main className="sx-page sx-center" data-testid="reset-password-page">
+      <div className="sx-empty" style={{ maxWidth: 440, width: "100%", textAlign: "left" }}>
+        <h1>Choose a new password</h1>
+        {state.done ? (
+          <div data-testid="reset-password-success">
+            <p className="sx-note" style={{ display: "flex", alignItems: "center", gap: 8 }}><Check size={16} /> Your password has been updated and older sessions were signed out.</p>
+            <Link className="sx-btn sx-btn--primary" to="/stays/account" style={{ marginTop: 14, display: "inline-flex" }}>Sign in now</Link>
+          </div>
+        ) : (
+          <form onSubmit={submit} className="sx-form" noValidate data-testid="reset-password-form">
+            <label className="sx-field">
+              <span>New password (min 8 characters)</span>
+              <div style={{ position: "relative", display: "flex", alignItems: "center", width: "100%" }}>
+                <input type={show ? "text" : "password"} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" style={{ width: "100%", paddingRight: 44 }} data-testid="reset-password-input" />
+                <button type="button" onClick={() => setShow((v) => !v)} aria-label={show ? "Hide password" : "Show password"} style={{ position: "absolute", right: 10, background: "transparent", border: 0, cursor: "pointer", padding: 6 }}>
+                  {show ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+            </label>
+            <label className="sx-field">
+              <span>Confirm new password</span>
+              <input type={show ? "text" : "password"} value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="new-password" data-testid="reset-password-confirm" />
+            </label>
+            {state.error && <p className="sx-error" role="alert" data-testid="reset-password-error">{state.error}</p>}
+            <button type="submit" className="sx-btn sx-btn--primary sx-btn--block" disabled={state.busy} data-testid="reset-password-submit">
+              {state.busy ? <Loader2 size={16} className="sx-spin" /> : null}Update password
+            </button>
+          </form>
+        )}
+      </div>
+    </main>
+  );
+}
+
+export function VerifyEmailPage() {
+  const [params] = useSearchParams();
+  const token = (params.get("token") || "").trim();
+  const [state, setState] = useState({ busy: Boolean(token), error: token ? "" : "Verification token is missing.", done: false });
+
+  useEffect(() => {
+    if (!token) return;
+    let live = true;
+    api("/auth/verify-email", { method: "POST", body: { token } })
+      .then(() => live && setState({ busy: false, error: "", done: true }))
+      .catch((err) => live && setState({ busy: false, error: err.message, done: false }));
+    return () => { live = false; };
+  }, [token]);
+
+  return (
+    <main className="sx-page sx-center" data-testid="verify-email-page">
+      <div className="sx-empty">
+        <h1>Email verification</h1>
+        {state.busy ? <Loader2 size={26} className="sx-spin" /> : state.done ? (
+          <>
+            <p className="sx-note">Your email address has been verified.</p>
+            <Link className="sx-btn sx-btn--primary" to="/stays/account">Go to My Account</Link>
+          </>
+        ) : (
+          <>
+            <p className="sx-error" role="alert">{state.error}</p>
+            <Link className="sx-btn sx-btn--outline" to="/stays/account">Return to account</Link>
+          </>
+        )}
+      </div>
+    </main>
+  );
 }
 
 export function AuthCallback() {
@@ -174,12 +320,7 @@ export function AuthCallback() {
     const sessionId = new URLSearchParams(location.hash.slice(1)).get("session_id");
     api("/auth/session", { method: "POST", body: { session_id: sessionId } })
       .then((user) => {
-        if (user.access_token) {
-          try {
-            sessionStorage.setItem("bds_token", user.access_token);
-            localStorage.setItem("bds_token", user.access_token);
-          } catch {}
-        }
+        if (user.access_token) setAuthToken(user.access_token);
         setUser(user);
         navigate(`${location.pathname}${location.search}`, { replace: true });
       })

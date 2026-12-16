@@ -1,0 +1,55 @@
+# Render Blueprint for BDSMarvel FastAPI Backend (Optimal $0/month Free Tier)
+# Pair with: Cloudflare Pages (Free commercial frontend), MongoDB Atlas M0 (Free),
+# Cloudflare R2 (Free 10GB persistent media/uploads), and Resend (Free transactional email).
+services:
+  - type: web
+    name: bdsmarvel-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: free
+    region: singapore
+    healthCheckPath: /api/ready
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: DB_NAME
+        value: bdsm_database
+      - key: R2_REGION
+        value: auto
+      - key: MONGO_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: ADMIN_EMAIL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: ADMIN_TOTP_SECRET
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: FRONTEND_PUBLIC_URL
+        sync: false
+      - key: TRUSTED_PROXY_CIDRS
+        sync: false
+      - key: EMERGENT_EMAIL_KEY
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: BDSMarvel
+      - key: OWNER_EMAIL
+        sync: false
+      - key: R2_ENDPOINT
+        sync: false
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false

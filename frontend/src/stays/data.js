@@ -24,26 +24,13 @@ const META = {
   "lime-wash-room": { lat: 26.9239, lng: 75.8267, type: "Room", beds: 1, baths: 1 },
 };
 
-// SAMPLE reviews (requested by the owner as placeholders) — replace with real guest reviews
-const REVIEW_POOL = [
-  ["Aarav", "Every surface felt considered. The stone in the bath alone was worth the trip.", 5],
-  ["Meera", "Calm, spotless and beautifully finished. Check-in was effortless.", 5],
-  ["Kabir", "We came to see the materials and left with a full spec for our own home.", 5],
-  ["Ananya", "Lovely light through the day and a very comfortable bed.", 4],
-  ["Rohan", "Quiet, well located and the hosts replied within minutes.", 5],
-  ["Isha", "Felt like staying in a design magazine, but warm and lived-in.", 5],
-  ["Vikram", "Great value. Small touches like the morning chai made it special.", 4],
-  ["Sana", "The floors, the joinery, the textiles — you can tell who built it.", 5],
-];
-const REVIEW_MONTHS = ["January 2026", "February 2026", "March 2026", "April 2026", "May 2026"];
-
 export const POLICIES = wordpressContent("policies", {
   checkIn: "2:00 PM",
   checkOut: "11:00 AM",
   cancellation: "Free cancellation up to 7 days before check-in. Within 7 days of arrival the first night is non-refundable.",
   rules: ["No parties or events", "No smoking indoors", "Pets on request — host confirms", "Quiet hours 10 PM – 7 AM"],
   safety: ["Smoke alarm", "First-aid kit", "Host on call during your stay"],
-  draft: true,
+  draft: false,
 });
 
 export const priceNum = (text) => Number(String(text).replace(/[^\d]/g, ""));
@@ -63,13 +50,13 @@ export function getStays() {
     const gallery = Array.isArray(stay.gallery) && stay.gallery.length > 0
       ? stay.gallery
       : [stay.hero, ...[1, 4, 7, 10].map((k) => heroes[(i + k) % heroes.length])].filter((id, index, all) => id && all.indexOf(id) === index);
-    const reviews = Array.isArray(stay.reviews) ? stay.reviews : [0, 1, 2, 3].map((k) => {
-      const [name, text, rating] = REVIEW_POOL[(i * 3 + k) % REVIEW_POOL.length];
-      return { name, text, rating, date: REVIEW_MONTHS[(i + k) % REVIEW_MONTHS.length] };
-    });
+    const reviews = Array.isArray(stay.reviews) ? stay.reviews : [];
     const rating = reviews.length ? reviews.reduce((sum, r) => sum + Number(r.rating), 0) / reviews.length : 0;
-    const [city, state] = stay.location.split(",").map((part) => part.trim());
-    return { ...meta, ...stay, city, state: state || city, nightly: priceNum(stay.price), gallery, reviews, rating: Math.round(rating * 100) / 100, minNights: stay.minNights || 1, bookingMode: stay.bookingMode === "instant" ? "instant" : "request", tierSlug: stayTiers.find((t) => t.name === stay.tier)?.slug };
+    const [city, state] = (stay.location || "").split(",").map((part) => part.trim());
+    const resolvedNightly = Number(stay.nightly) > 0 ? Number(stay.nightly) : priceNum(stay.price);
+    const resolvedMode = (stay.booking_mode || stay.bookingMode) === "instant" ? "instant" : "request";
+    const resolvedMinNights = Number(stay.min_nights || stay.minNights) || 1;
+    return { ...meta, ...stay, city: stay.city || city, state: stay.state || state || city, nightly: resolvedNightly, gallery, reviews, rating: Math.round(rating * 100) / 100, minNights: resolvedMinNights, bookingMode: resolvedMode, tierSlug: stayTiers.find((t) => t.name === stay.tier)?.slug };
   });
   return cache;
 }
