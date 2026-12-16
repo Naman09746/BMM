@@ -851,11 +851,11 @@ class ProductionSecurityAuditTests(unittest.TestCase):
 
     def test_cloudflare_pages_and_render_configs_present(self):
         headers_txt = (ROOT / "frontend/public/_headers").read_text()
-        redirects_txt = (ROOT / "frontend/public/_redirects").read_text()
+        wrangler_txt = (ROOT / "wrangler.jsonc").read_text()
         render_txt = (ROOT / "render.yaml").read_text()
         self.assertIn("Content-Security-Policy:", headers_txt)
         self.assertIn("X-Frame-Options: DENY", headers_txt)
-        self.assertIn("/* /index.html 200", redirects_txt)
+        self.assertIn('"single-page-application"', wrangler_txt)
         self.assertIn("healthCheckPath: /api/ready", render_txt)
         self.assertIn("R2_ENDPOINT", render_txt)
 
