@@ -212,7 +212,7 @@ function ProjectPage() {
   usePageMeta(project ? `${project.title} | BDSM · BDS Marvel Projects` : "Projects", project?.description || "Projects");
   if (!project) return <Navigate to="/projects" replace />;
   return <main className={`case-study-page case-study-page--${segment?.tone || "sand"}`} data-testid="case-study-page">
-    <section className="case-study-hero"><div className="detail-kicker"><span>{project.segment.toUpperCase()} · {project.year}</span><Link to="/projects" state={{ restore: true }} data-testid="case-study-back-link">BACK TO PROJECTS</Link></div><div className="case-study-hero-copy"><span className="section-index">{project.category.toUpperCase()} · {project.location}</span><h1>{project.title}<span className="hero-dot">.</span></h1><p>{project.description}</p></div><div className="case-study-hero-image"><img src={img(project.image)} alt="" data-testid="case-study-hero-image" loading="lazy" decoding="async" /></div></section>
+    <section className="case-study-hero"><div className="detail-kicker"><span>{project.segment.toUpperCase()} · {project.year}</span><Link to="/projects" state={{ restore: true }} data-testid="case-study-back-link">BACK TO PROJECTS</Link></div><div className="case-study-hero-copy"><span className="section-index">{project.category.toUpperCase()} · {project.location}</span><h1>{project.title}<span className="hero-dot">.</span></h1><p>{project.description}</p></div><div className="case-study-hero-image"><img src={img(project.image)} alt={project.title} data-testid="case-study-hero-image" loading="lazy" decoding="async" /></div></section>
     <section className="case-study-overview"><div className="case-study-overview-label"><span className="section-index">01 — THE BRIEF</span><Link to={`/businesses/${segment?.slug || "marble-and-stone"}`} data-testid="case-study-agency-link">VIEW {project.segment.toUpperCase()} <ArrowUpRight size={15} /></Link></div><div className="case-study-story"><div><span className="story-label">THE CHALLENGE</span><h2>{project.challenge}</h2></div><div><span className="story-label">THE APPROACH</span><p>{project.approach}</p></div></div></section>
     <section className="case-study-gallery"><div className="case-study-gallery-heading"><span className="section-index">02 — IN PLACE</span><h2>Detail in<br /><em>the material.</em></h2></div><div className="case-study-images">{project.gallery.map((image, index) => <figure className={`case-study-image case-study-image--${index + 1}`} key={image}><img src={img(image, 1200)} alt={`${project.title} view ${index + 1}`} data-testid={`case-study-gallery-image-${index + 1}`} loading="lazy" decoding="async" /><figcaption>0{index + 1} / {project.category.toUpperCase()}</figcaption></figure>)}</div></section>
     <section className="case-study-results"><div><span className="section-index">03 — OUTCOMES</span><h2>Proof in<br /><em>the numbers.</em></h2></div><div className="result-grid">{project.outcomes.map(([value, label]) => <div className="result-stat" key={label}><CountUp value={value} /><span>{label}</span></div>)}</div></section>
@@ -236,7 +236,7 @@ function ProjectsArchive() {
         <select value={filter} onChange={(event) => setFilter(event.target.value)} aria-label="Filter by business" data-testid="work-agency-filter">{filterOptions.map((option) => <option key={option}>{option}</option>)}</select>
         <span className="work-count" data-testid="work-result-count">{filtered.length.toString().padStart(2, "0")} PROJECTS</span>
       </div>
-      <div className="work-grid">{filtered.map((work, index) => <Link to={`/projects/${work.slug}`} className="work-card" key={work.title} data-testid={`work-card-${index + 1}`}><div className="work-image-wrap"><img src={img(work.image, 1200)} alt="" loading="lazy" decoding="async" /><span>{work.year}</span></div><div className="work-card-copy"><div><span>{work.segment} · {work.category} · {work.location}</span><h2>{work.title}</h2><p>{work.description}</p></div><ArrowUpRight size={21} /></div></Link>)}{filtered.length === 0 && <div className="empty-work" data-testid="work-empty-state">No projects match. Try a different search.</div>}</div>
+      <div className="work-grid">{filtered.map((work, index) => <Link to={`/projects/${work.slug}`} className="work-card" key={work.title} data-testid={`work-card-${index + 1}`}><div className="work-image-wrap"><img src={img(work.image, 1200)} alt={work.title} loading="lazy" decoding="async" /><span>{work.year}</span></div><div className="work-card-copy"><div><span>{work.segment} · {work.category} · {work.location}</span><h2>{work.title}</h2><p>{work.description}</p></div><ArrowUpRight size={21} /></div></Link>)}{filtered.length === 0 && <div className="empty-work" data-testid="work-empty-state">No projects match. Try a different search.</div>}</div>
     </section>
   </main>;
 }
@@ -446,7 +446,7 @@ function CatalogueProductPage() {
           </dl>
         </ProductAccordion>
         <ProductAccordion title="Description" open testId="product-description-toggle">
-          <p data-testid="product-description">{product.title} in {product.material.toLowerCase()}, with a {product.finish.toLowerCase()} finish — specified for {product.use.toLowerCase()}. Part of the {item.name} collection by {brand}. {detail.desc}</p>
+          <p data-testid="product-description">{`${product.title} in ${product.material.trim().toLowerCase()}, with a ${product.finish.trim().toLowerCase()} finish — specified for ${product.use.trim().toLowerCase() === "architectural" ? "architectural spaces" : product.use.trim().toLowerCase()}. Part of the ${item.name.trim()} collection by ${brand.trim()}.${detail.desc ? ` ${detail.desc.trim()}` : ""}`}</p>
         </ProductAccordion>
         <ProductAccordion title="Specification" testId="product-spec-toggle">
           <dl className="pdp-dl">{detail.specs.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
@@ -548,7 +548,7 @@ function ExperiencePage() {
     <section className="experience-gallery">
       <div className="experience-gallery__heading"><span className="section-index">02 — INSIDE</span><h2>Every surface,<br /><em>made by us.</em></h2></div>
       <div className="experience-gallery__grid">
-        {["photo-1600585154340-be6161a56a0c", "photo-1600566753190-17f0baa2a6c3", "photo-1618221195710-dd6b41faaea6", "photo-1600607687939-ce8a6c25118c", "photo-1616486338812-3dadae4b4ace", "photo-1580587771525-78b9dba3b914"].map((imageId, index) => <figure className={`experience-gallery__tile experience-gallery__tile--${index + 1}`} key={imageId}><img src={img(imageId, 1200)} alt="" data-testid={`experience-image-${index + 1}`} /></figure>)}
+        {["photo-1600585154340-be6161a56a0c", "photo-1600566753190-17f0baa2a6c3", "photo-1618221195710-dd6b41faaea6", "photo-1600607687939-ce8a6c25118c", "photo-1616486338812-3dadae4b4ace", "photo-1580587771525-78b9dba3b914"].map((imageId, index) => <figure className={`experience-gallery__tile experience-gallery__tile--${index + 1}`} key={imageId}><img src={img(imageId, 1200)} alt={`Living Studio interior view ${index + 1}`} data-testid={`experience-image-${index + 1}`} /></figure>)}
       </div>
     </section>
     <section className="experience-cta">
@@ -814,16 +814,18 @@ function AboutPage() {
     { name: "Formwork", role: "Structure & Site Management", image: "photo-1503387762-592deb58ef4e" },
     { name: "Vignette", role: "Design & Execution", image: "photo-1600585154340-be6161a56a0c" },
     { name: "Head of Craft", role: "Workshop & Fabrication", image: "photo-1600607687939-ce8a6c25118c" },
-    { name: "Head of Living Studio", role: "B&B & Client Experience", image: "photo-1600566753190-17f0baa2a6c3" },
+    { name: "Head of Living Studio", role: "Stays & Client Experience", image: "photo-1600566753190-17f0baa2a6c3" },
   ];
   const team = wordpressContent("team", (aboutContent?.team && aboutContent.team.length > 0) ? aboutContent.team : defaultTeam);
+  const rawLede1 = (aboutContent?.lede_1 || "is one design and build company — stone, flooring, construction and interiors, handled in-house by our own teams: Drawstones, Renest, Formwork and Vignette. One contract, one accountable team, from facade to floor to furniture.").trim();
+  const cleanLede1 = rawLede1.replace(/^(?:BDSM\s*[·•-]\s*)?BDS\s*Marvel\s+/i, "");
   return <main className="about-page" data-testid="about-page">
     <section className="about-hero">
       <div className="detail-kicker"><span>BDSM · ABOUT</span><Link to="/" state={{ restore: true }} data-testid="about-back-link">BACK HOME</Link></div>
       <p className="eyebrow">THE STUDIO</p>
       <h1>One team, from<br /><em>quarry to keys.</em></h1>
       <div className="about-hero__lede">
-        <p><strong>BDSM · BDS Marvel</strong> {aboutContent?.lede_1 || "is one design and build company — stone, flooring, construction and interiors, handled in-house by our own teams: Drawstones, Renest, Formwork and Vignette. One contract, one accountable team, from facade to floor to furniture."}</p>
+        <p><strong>BDSM · BDS Marvel</strong> {cleanLede1}</p>
         <p>{aboutContent?.lede_2 || "The names are new — our people have built for the country's most demanding hotels, developers and civic projects for over twenty years."}</p>
       </div>
     </section>
@@ -860,7 +862,7 @@ function AboutPage() {
       <div className="about-section-heading"><span className="section-index">03 — THE PEOPLE</span><h2>People behind<br /><em>the work.</em></h2></div>
       <div className="team-grid">
         {team.map((member, index) => <article key={member.name} className="team-card" data-testid={`team-${index + 1}`}>
-          <div className="team-card__image"><img src={img(member.image, 900)} alt="" loading="lazy" decoding="async" /></div>
+          <div className="team-card__image"><img src={img(member.image, 900)} alt={`${member.name} — ${member.role}`} loading="lazy" decoding="async" /></div>
           <div className="team-card__body"><span>{member.role}</span><h3>{member.name}</h3></div>
         </article>)}
       </div>

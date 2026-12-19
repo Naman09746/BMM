@@ -547,7 +547,7 @@ export function SiteContentManager({ onJumpToTab }) {
             <div className="od-card" style={{ padding: 24, marginBottom: 20 }}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18, borderBottom: "1px solid var(--od-line)", paddingBottom: 12, flexWrap: "wrap", gap: 10 }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-                  <span style={{ background: "var(--od-ink)", color: "#fff", fontWeight: 700, padding: "4px 10px", borderRadius: 8, fontSize: 14 }}>
+                  <span style={{ background: "var(--od-ink)", color: "var(--od-paper)", fontWeight: 700, padding: "4px 10px", borderRadius: 8, fontSize: 14 }}>
                     {currentPillar.number}
                   </span>
                   <h4 style={{ margin: 0, fontSize: 18, fontFamily: "'Cormorant Garamond', serif" }}>

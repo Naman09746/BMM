@@ -21,7 +21,7 @@ import {
 import { api } from "../stays/store";
 import { img } from "../App";
 
-const SEGMENTS = ["MARBLE & STONE", "INTERIOR DECOR", "CONSTRUCTION", "FLOORING"];
+const SEGMENTS = ["MARBLE & STONE", "INTERIOR DESIGNING", "INTERIOR DECOR", "CONSTRUCTION", "FLOORING", "FURNITURE"];
 const CATEGORIES = ["Residential", "Hospitality", "Commercial", "Amenity", "Civic", "Retail"];
 
 export function ProjectsManager() {
@@ -448,6 +448,7 @@ export function ProjectsManager() {
                       type="button"
                       className="od-btn od-btn--decline cm-btn-sm"
                       onClick={() => setDeleteTarget(item)}
+                      aria-label={`Delete ${item.title}`}
                       data-testid={`delete-project-${item.slug}`}
                     >
                       <Trash2 size={12} />
@@ -666,6 +667,7 @@ export function ProjectsManager() {
                       <button
                         type="button"
                         onClick={() => removeOutcomeRow(idx)}
+                        aria-label="Remove credit"
                         style={{ border: "none", background: "none", color: "var(--od-muted)", cursor: "pointer" }}
                       >
                         <X size={16} />

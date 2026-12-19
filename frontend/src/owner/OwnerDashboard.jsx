@@ -27,7 +27,6 @@ import StaysManager from "./StaysManager";
 import ProjectsManager from "./ProjectsManager";
 import SiteContentManager from "./SiteContentManager";
 import VisualScreenDirectory from "./VisualScreenDirectory";
-import HorizontalScrollArea from "./HorizontalScrollArea";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import WebsiteStudio from "./WebsiteStudio";
 import "./owner.css";
@@ -38,8 +37,11 @@ const fmtDate = (iso) => {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 };
 const fmtStamp = (iso) => {
+  if (!iso) return "";
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  return Number.isNaN(d.getTime())
+    ? ""
+    : d.toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 const inr = (n) => (typeof n === "number" ? `₹${n.toLocaleString("en-IN")}` : null);
 
@@ -656,8 +658,11 @@ function Dashboard({ initialWorkspace, theme, onToggleTheme }) {
     if (typeof window !== "undefined") {
       const url = new URL(window.location);
       if (nextWs === "studio") {
-        url.searchParams.set("workspace", "studio");
+        url.pathname = "/owner/studio";
+        url.searchParams.delete("workspace");
+        url.searchParams.delete("tab");
       } else {
+        if (url.pathname.includes("/studio")) url.pathname = "/owner";
         url.searchParams.delete("workspace");
       }
       window.history.replaceState(null, "", url.toString());
@@ -672,6 +677,7 @@ function Dashboard({ initialWorkspace, theme, onToggleTheme }) {
     return "requests";
   });
   const [filter, setFilter] = useState("All");
+  const [enquirySearch, setEnquirySearch] = useState("");
   const [bookingFilter, setBookingFilter] = useState("All");
   const [bookingSearch, setBookingSearch] = useState("");
   const [bookingSort, setBookingSort] = useState("newest");
@@ -700,7 +706,23 @@ function Dashboard({ initialWorkspace, theme, onToggleTheme }) {
   useEffect(() => { load(); }, [load]);
 
   const requests = useMemo(() => data.bookings.filter((b) => b.status === "requested"), [data.bookings]);
-  const enquiries = useMemo(() => filter === "All" ? data.enquiries : data.enquiries.filter((e) => e.type === filter), [data.enquiries, filter]);
+  const enquiryCounts = useMemo(() => {
+    const map = { All: data.enquiries.length };
+    for (const t of ENQUIRY_TYPES) {
+      if (t !== "All") map[t] = data.enquiries.filter((e) => e.type === t).length;
+    }
+    return map;
+  }, [data.enquiries]);
+  const enquiries = useMemo(() => {
+    let list = filter === "All" ? data.enquiries : data.enquiries.filter((e) => e.type === filter);
+    if (enquirySearch.trim()) {
+      const q = enquirySearch.trim().toLowerCase();
+      list = list.filter((e) =>
+        `${e.name || ""} ${e.email || ""} ${e.phone || ""} ${e.company || ""} ${e.city || ""} ${e.product || ""} ${e.service || ""} ${e.message || ""} ${e.requirements || ""}`.toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [data.enquiries, filter, enquirySearch]);
 
   const bookingCounts = useMemo(() => {
     const all = data.bookings.length;
@@ -804,38 +826,32 @@ function Dashboard({ initialWorkspace, theme, onToggleTheme }) {
       </div>}
 
       <div style={{ marginBottom: 20 }}>
-        <HorizontalScrollArea scrollAmount={280}>
-          <div className="od-tabs" role="tablist" style={{ borderBottom: "none", marginBottom: 0, paddingBottom: 0 }}>
-            <span className="od-tab-group-label">BOOKINGS & ENQUIRIES:</span>
-            <button type="button" role="tab" aria-selected={tab === "requests"} className={`od-tab ${tab === "requests" ? "is-on" : ""}`} onClick={() => setTab("requests")} data-testid="owner-tab-requests">
-              Night requests{requests.length > 0 && <span className="od-tab__count">{requests.length}</span>}
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "bookings"} className={`od-tab ${tab === "bookings" ? "is-on" : ""}`} onClick={() => setTab("bookings")} data-testid="owner-tab-bookings">
-              All bookings{data.bookings.length > 0 && <span className="od-tab__count" style={{ background: "var(--od-surface-subtle)", color: "var(--od-ink)" }}>{data.bookings.length}</span>}
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "enquiries"} className={`od-tab ${tab === "enquiries" ? "is-on" : ""}`} onClick={() => setTab("enquiries")} data-testid="owner-tab-enquiries">Enquiries</button>
-            <button type="button" role="tab" aria-selected={tab === "stays"} className={`od-tab ${tab === "stays" ? "is-on" : ""}`} onClick={() => setTab("stays")} data-testid="owner-tab-stays">
-              <BedDouble size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Stays &amp; Rooms
-            </button>
-            
-            <span className="od-tab-group-label" style={{ marginLeft: 8 }}>INVENTORY:</span>
-            <button type="button" role="tab" aria-selected={tab === "catalogue"} className={`od-tab ${tab === "catalogue" ? "is-on" : ""}`} onClick={() => setTab("catalogue")} data-testid="owner-tab-catalogue">
-              <Boxes size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Catalogue
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "projects"} className={`od-tab ${tab === "projects" ? "is-on" : ""}`} onClick={() => setTab("projects")} data-testid="owner-tab-projects">
-              Projects
-            </button>
-
-            <span className="od-tab-group-label" style={{ marginLeft: 8 }}>WEBSITE & CMS:</span>
-            <button type="button" className="od-tab" onClick={() => setWorkspace("studio")} style={{ color: "var(--od-gold-d)", fontWeight: 700 }} data-testid="owner-tab-goto-studio">
-              <Sparkles size={13} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Website Studio (Visual CMS)
-            </button>
-            <button type="button" role="tab" aria-selected={tab === "screens"} className={`od-tab ${tab === "screens" ? "is-on" : ""}`} onClick={() => setTab("screens")} data-testid="owner-tab-screens">Directory View</button>
-            
-            <span className="od-tab-group-label" style={{ marginLeft: 8 }}>SECURITY:</span>
-            <button type="button" role="tab" aria-selected={tab === "security"} className={`od-tab ${tab === "security" ? "is-on" : ""}`} onClick={() => setTab("security")} data-testid="owner-tab-security"><ShieldCheck size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Security & 2FA</button>
-          </div>
-        </HorizontalScrollArea>
+        <div className="od-tabs" role="tablist">
+          <button type="button" role="tab" aria-selected={tab === "requests"} className={`od-tab ${tab === "requests" ? "is-on" : ""}`} onClick={() => setTab("requests")} data-testid="owner-tab-requests">
+            Night requests{requests.length > 0 && <span className="od-tab__count">{requests.length}</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "bookings"} className={`od-tab ${tab === "bookings" ? "is-on" : ""}`} onClick={() => setTab("bookings")} data-testid="owner-tab-bookings">
+            All bookings{data.bookings.length > 0 && <span className="od-tab__count" style={{ background: "var(--od-surface-subtle)", color: "var(--od-ink)" }}>{data.bookings.length}</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "enquiries"} className={`od-tab ${tab === "enquiries" ? "is-on" : ""}`} onClick={() => setTab("enquiries")} data-testid="owner-tab-enquiries">
+            Enquiries{data.enquiries.length > 0 && <span className="od-tab__count" style={{ background: "var(--od-surface-subtle)", color: "var(--od-ink)" }}>{data.enquiries.length}</span>}
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "stays"} className={`od-tab ${tab === "stays" ? "is-on" : ""}`} onClick={() => setTab("stays")} data-testid="owner-tab-stays">
+            <BedDouble size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Stays &amp; Rooms
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "catalogue"} className={`od-tab ${tab === "catalogue" ? "is-on" : ""}`} onClick={() => setTab("catalogue")} data-testid="owner-tab-catalogue">
+            <Boxes size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Catalogue
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "projects"} className={`od-tab ${tab === "projects" ? "is-on" : ""}`} onClick={() => setTab("projects")} data-testid="owner-tab-projects">
+            Projects
+          </button>
+          <button type="button" className="od-tab" onClick={() => setWorkspace("studio")} style={{ color: "var(--od-gold-d)", fontWeight: 700 }} data-testid="owner-tab-goto-studio">
+            <Sparkles size={13} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Website Studio
+          </button>
+          <button type="button" role="tab" aria-selected={tab === "security"} className={`od-tab ${tab === "security" ? "is-on" : ""}`} onClick={() => setTab("security")} data-testid="owner-tab-security">
+            <ShieldCheck size={14} style={{ display: "inline-block", marginRight: 5, verticalAlign: "middle" }} />Security &amp; 2FA
+          </button>
+        </div>
       </div>
 
       {tab === "screens" && <section data-testid="owner-screens"><VisualScreenDirectory initialScreen="home" /></section>}
@@ -986,11 +1002,40 @@ function Dashboard({ initialWorkspace, theme, onToggleTheme }) {
       )}
 
       {tab === "enquiries" && <section data-testid="owner-enquiries">
+        <div style={{ marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap" }}>
+          <div>
+            <h2 style={{ fontSize: 18, fontWeight: 700, margin: 0, display: "flex", alignItems: "center", gap: 8 }}>
+              <Mail size={18} style={{ color: "var(--od-gold-d)" }} />
+              Customer Enquiries
+              <span className="od-pill" style={{ background: "var(--od-surface-subtle)", color: "var(--od-ink)", fontSize: 11, padding: "2px 8px" }}>
+                {data.enquiries.length} Total
+              </span>
+            </h2>
+            <p style={{ margin: "4px 0 0", fontSize: 13, color: "var(--od-muted)" }}>
+              Contact leads, material quote requests, sample requests, and consultation briefs.
+            </p>
+          </div>
+          <div className="cm-search-wrap" style={{ flex: "0 1 280px", minWidth: 220 }}>
+            <Search size={14} className="cm-search-icon" />
+            <input
+              type="text"
+              className="cm-search-input"
+              placeholder="Search enquiries by name, email, item..."
+              value={enquirySearch}
+              onChange={(e) => setEnquirySearch(e.target.value)}
+              data-testid="enquiry-search-input"
+            />
+          </div>
+        </div>
         <div className="od-filters">
-          {ENQUIRY_TYPES.map((t) => <button key={t} type="button" className={`od-chip ${filter === t ? "is-on" : ""}`} onClick={() => setFilter(t)} data-testid={`enquiry-filter-${t.toLowerCase().replace(/\s+/g, "-")}`}>{t}</button>)}
+          {ENQUIRY_TYPES.map((t) => (
+            <button key={t} type="button" className={`od-chip ${filter === t ? "is-on" : ""}`} onClick={() => setFilter(t)} data-testid={`enquiry-filter-${t.toLowerCase().replace(/\s+/g, "-")}`}>
+              {t} ({enquiryCounts[t] ?? 0})
+            </button>
+          ))}
         </div>
         {enquiries.length === 0
-          ? <div className="od-empty" data-testid="owner-enquiries-empty">No enquiries yet.</div>
+          ? <div className="od-empty" data-testid="owner-enquiries-empty">No enquiries match this filter.</div>
           : enquiries.map((e) => e.type === "Quote request" ? <QuoteCard key={`${e.type}-${e.id}`} item={e} /> : <EnquiryCard key={`${e.type}-${e.id}`} item={e} />)}
       </section>}
 
@@ -1043,6 +1088,13 @@ export default function OwnerDashboard({ defaultWorkspace }) {
       return next;
     });
   }, []);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.dataset.adminTheme = theme;
+      window.dispatchEvent(new Event("bds-admin-theme-change"));
+    }
+  }, [theme]);
 
   useEffect(() => { document.title = "Owner dashboard · BDS Marvel"; }, []);
   let body;

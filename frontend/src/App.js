@@ -216,11 +216,43 @@ function Header() {
   }, [menuOpen]);
   const goHomeSection = (id) => { setMenuOpen(false); navigate("/"); window.setTimeout(() => smoothScrollTo(document.getElementById(id)), 80); };
   const location = useLocation();
-  const onStays = location.pathname.startsWith("/stays") || location.pathname === "/experience";
+  const [adminTheme, setAdminTheme] = useState(() => {
+    if (typeof document !== "undefined" && document.documentElement.dataset.adminTheme) {
+      return document.documentElement.dataset.adminTheme;
+    }
+    if (typeof window !== "undefined") {
+      try {
+        const stored = localStorage.getItem("bds_admin_theme");
+        if (stored === "dark" || stored === "light") return stored;
+      } catch {}
+      if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) return "dark";
+    }
+    return "light";
+  });
+  useEffect(() => {
+    const syncTheme = () => {
+      const t = document.documentElement.dataset.adminTheme;
+      if (t === "dark" || t === "light") setAdminTheme(t);
+    };
+    window.addEventListener("bds-admin-theme-change", syncTheme);
+    return () => window.removeEventListener("bds-admin-theme-change", syncTheme);
+  }, []);
+  const pathname = location.pathname;
+  const onStays = pathname.startsWith("/stays") || pathname === "/experience";
+  const onOwner = pathname.startsWith("/owner") || pathname === "/studio";
+  const isCatalogueProduct = /^\/catalogue\/[^/]+\/[^/]+/.test(pathname);
+  const isLightHeader = !menuOpen && (
+    pathname === "/stays/account" ||
+    pathname === "/stays/trips" ||
+    pathname === "/reset-password" ||
+    pathname === "/verify-email" ||
+    isCatalogueProduct ||
+    (onOwner && adminTheme !== "dark")
+  );
   const accountName = user && user.name ? user.name : user && user.email ? user.email : "";
   const accountInitials = accountName.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
   return <>
-    <header className={`site-header ${scrolled ? "site-header--scrolled" : ""} ${menuOpen ? "site-header--menu-open" : ""}`} data-testid="site-header">
+    <header className={`site-header ${isLightHeader ? "site-header--light" : ""} ${scrolled ? "site-header--scrolled" : ""} ${menuOpen ? "site-header--menu-open" : ""}`} data-testid="site-header">
       <button type="button" className="wordmark" onClick={() => goHomeSection("top")} data-testid="home-logo-button" aria-label="Go to top">BDSM</button>
       <div className="header-right">
         <Link className="header-work-link" to="/projects" data-testid="header-work-link">PROJECTS</Link>
@@ -420,7 +452,7 @@ function Home() {
         </div>)}</div>
         {approach.length > 0 && <DeferredBackground watchId="purpose" key={activeApproach} className={`purpose-feature purpose-feature--desktop purpose-feature--tone-${purposeTones[activeApproach % 4]}`} style={{ backgroundImage: `linear-gradient(90deg, rgba(8,8,8,.82), rgba(8,8,8,.08)), url(${img(approach[activeApproach].image)})` }} data-testid="active-purpose-panel">
           <div><span>{approach[activeApproach].number} / 05</span><h3>{approach[activeApproach].title}</h3><p>{approach[activeApproach].text}</p></div>
-          <div className="purpose-arrows"><button onClick={() => setActiveApproach((activeApproach + approach.length - 1) % approach.length)} data-testid="purpose-previous-button"><ArrowUpRight size={20} /></button><button onClick={() => setActiveApproach((activeApproach + 1) % approach.length)} data-testid="purpose-next-button"><ArrowUpRight size={20} /></button></div>
+          <div className="purpose-arrows"><button type="button" onClick={() => setActiveApproach((activeApproach + approach.length - 1) % approach.length)} aria-label="Previous purpose" data-testid="purpose-previous-button"><ArrowUpRight size={20} /></button><button type="button" onClick={() => setActiveApproach((activeApproach + 1) % approach.length)} aria-label="Next purpose" data-testid="purpose-next-button"><ArrowUpRight size={20} /></button></div>
         </DeferredBackground>}
       </div>
     </section>

@@ -703,7 +703,7 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
       name: "Luxury Stays",
       path: "/stays",
       icon: BedDouble,
-      tag: "6 Listings + Detail Galleries",
+      tag: `${stays.length || 0} Listings + Detail Galleries`,
       desc: "Listing browse cards & full interior photo galleries seen after clicking a stay.",
       whereIsIt: "Screen at /stays (the collection grid) ➔ Click any stay ➔ opens /stays/home/:slug (detail screen)",
       level1Name: "Browse Listing Card Photo",
@@ -781,7 +781,7 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 20, flexWrap: "wrap", gap: 14 }}>
         <div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4 }}>
-            <span style={{ background: "var(--od-gold-d)", color: "#fff", fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 6, letterSpacing: 1.5, textTransform: "uppercase" }}>
+            <span style={{ background: "var(--od-gold-d)", color: "var(--od-paper)", fontSize: 10.5, fontWeight: 700, padding: "2px 8px", borderRadius: 6, letterSpacing: 1.5, textTransform: "uppercase" }}>
               Visual Website Hierarchy
             </span>
             <span style={{ color: "var(--od-muted)", fontSize: 12 }}>
@@ -904,7 +904,7 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
       >
         <div style={{ maxWidth: 750 }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-            <span style={{ background: "var(--od-gold-d)", color: "#fff", fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 6 }}>
+            <span style={{ background: "var(--od-gold-d)", color: "var(--od-paper)", fontSize: 11, fontWeight: 700, padding: "2px 8px", borderRadius: 6 }}>
               SCREEN {currentScreenMeta.number}
             </span>
             <h3 style={{ margin: 0, fontSize: 18 }}>{currentScreenMeta.name}</h3>
@@ -1238,6 +1238,14 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
 
               <div style={{ display: "grid", gap: 10 }}>
                 <label className="od-field">
+                  <span>Spotlight Name</span>
+                  <input
+                    type="text"
+                    value={siteContent.living_studio?.name || ""}
+                    onChange={(e) => setSiteContent((prev) => ({ ...prev, living_studio: { ...prev.living_studio, name: e.target.value } }))}
+                  />
+                </label>
+                <label className="od-field">
                   <span>Headline Tagline</span>
                   <input
                     type="text"
@@ -1270,7 +1278,7 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
           <div className="vsd-toolbar">
             <div>
               <h4 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
-                All 6 Stays: Browse Cards & Inner Detail Galleries
+                All {stays.length} Stays: Browse Cards &amp; Inner Detail Galleries
               </h4>
               <p style={{ margin: "2px 0 0", color: "var(--od-muted)", fontSize: 12.5 }}>
                 For each stay: the left box is the card photo on <code>/stays</code>. The right gallery contains the high-res photos visitors see <strong>after clicking into the stay</strong>.
@@ -2431,7 +2439,12 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
                 onMouseLeave={() => setIsHoverPaused(false)}
               >
                 {siteContent.clients.map((c, i) => {
-                  const logoUrl = c.logo?.startsWith("http") || c.logo?.startsWith("/") ? resolveBackendMedia(c.logo) : publicAsset(c.logo);
+                  const rawLogo = c.logo || "";
+                  const logoUrl = rawLogo.startsWith("http") || rawLogo.startsWith("data:")
+                    ? rawLogo
+                    : (rawLogo.startsWith("/api/media") || rawLogo.startsWith("/uploads/") || rawLogo.startsWith("api/media") || rawLogo.startsWith("uploads/")
+                      ? resolveBackendMedia(rawLogo)
+                      : publicAsset(rawLogo));
                   return (
                     <div
                       key={i}
@@ -2625,7 +2638,12 @@ export function VisualScreenDirectory({ initialScreen = "home" }) {
                     return true;
                   })
                   .map(({ client, originalIdx }) => {
-                    const logoUrl = client.logo?.startsWith("http") || client.logo?.startsWith("/") ? resolveBackendMedia(client.logo) : publicAsset(client.logo);
+                    const rawLogo = client.logo || "";
+                    const logoUrl = rawLogo.startsWith("http") || rawLogo.startsWith("data:")
+                      ? rawLogo
+                      : (rawLogo.startsWith("/api/media") || rawLogo.startsWith("/uploads/") || rawLogo.startsWith("api/media") || rawLogo.startsWith("uploads/")
+                        ? resolveBackendMedia(rawLogo)
+                        : publicAsset(rawLogo));
                     const isUploading = uploadingTarget?.id === "client_logo" && uploadingTarget?.field === `logo_${originalIdx}`;
                     const isEditingName = editingClientIdx === originalIdx;
 

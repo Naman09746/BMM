@@ -33,7 +33,7 @@ function LegalShell({ kicker, eyebrow, title, emphasis, updated, children, testI
 
 function LegalSection({ number, heading, children }) {
   return (
-    <div style={{ marginBottom: 40, paddingBottom: 32, borderBottom: "1px solid rgba(10,10,10,0.12)" }}>
+    <div style={{ marginBottom: 40, paddingBottom: 32, borderBottom: "1px solid rgba(244,239,230,0.14)" }}>
       <span className="section-index" style={{ display: "block", marginBottom: 10 }}>{number}</span>
       <h2 style={{ fontSize: "clamp(24px, 3vw, 34px)", lineHeight: 1.15, marginBottom: 14, fontWeight: 500 }}>{heading}</h2>
       <div style={{ fontSize: 15, lineHeight: 1.7, opacity: 0.88, display: "grid", gap: 12 }}>{children}</div>

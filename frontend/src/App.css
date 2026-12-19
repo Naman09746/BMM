@@ -1467,3 +1467,128 @@ svg {
   transform: translateZ(0);
   image-rendering: -webkit-optimize-contrast;
 }
+
+/* =========================================================================
+   Dynamic Header Contrast & Light/Dark Surface Alignment
+   ========================================================================= */
+.site-header--light {
+  background: rgba(246, 243, 235, 0.94);
+  color: var(--ink);
+  border-bottom: 1px solid rgba(13, 11, 9, 0.1);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.site-header--light.site-header--scrolled {
+  background: rgba(246, 243, 235, 0.98);
+  box-shadow: 0 4px 20px rgba(13, 11, 9, 0.06);
+}
+.site-header--light .wordmark,
+.site-header--light .menu-button,
+.site-header--light .header-work-link {
+  color: var(--ink);
+}
+.site-header--light .header-work-link:hover {
+  color: #8a6523;
+}
+.site-header--light .header-profile {
+  border-color: rgba(13, 11, 9, 0.24);
+  color: var(--ink);
+  background: rgba(13, 11, 9, 0.05);
+  box-shadow: none;
+}
+.site-header--light .header-profile:hover {
+  border-color: rgba(13, 11, 9, 0.5);
+  background: rgba(13, 11, 9, 0.11);
+}
+
+/* Seamless dark hero top on dark-hero pages (eliminates bright cream gap under white header) */
+.detail-page,
+.work-page,
+.catalogue-page,
+.experience-page,
+.stays-page {
+  padding-top: 0;
+}
+.detail-hero,
+.work-hero,
+.catalogue-hero,
+.experience-hero,
+.stays-hero {
+  padding-top: 138px;
+}
+
+/* Dynamic high-contrast eyebrows, section indices & accents on light/warm surfaces */
+.menu-drawer .eyebrow,
+.detail-content .section-index,
+.svc-catalogue .section-index,
+.cat-detail-gallery .section-index,
+.cat-detail-specs .section-index,
+.experience-tiers .section-index,
+.experience-gallery .section-index,
+.stays-list .section-index,
+.pdp .section-index {
+  color: rgba(13, 11, 9, 0.68);
+}
+.contact-section .section-index,
+.contact-section .clients-section .section-index {
+  color: rgba(13, 11, 9, 0.72);
+}
+.svc-consult .section-index,
+.detail-cta:not(.detail-cta--dark) .section-index {
+  color: rgba(13, 11, 9, 0.78);
+}
+.svc-consult h2 em,
+.detail-cta:not(.detail-cta--dark) h2 em {
+  color: #2d1f12;
+}
+.experience-gallery__heading h2 em,
+.svc-catalogue .detail-intro h2 em {
+  color: #87662e;
+}
+
+@media (max-width: 800px) {
+  .site-header.site-header--light {
+    background: rgba(246, 243, 235, 0.96);
+    color: var(--ink);
+  }
+  .site-header.site-header--light.site-header--scrolled {
+    background: rgba(246, 243, 235, 0.99);
+  }
+  .detail-page,
+  .work-page,
+  .catalogue-page,
+  .experience-page,
+  .stays-page {
+    padding-top: 0;
+  }
+  .detail-hero,
+  .work-hero,
+  .catalogue-hero,
+  .experience-hero,
+  .stays-hero {
+    padding-top: 104px;
+  }
+  /* Mobile catalogue filter pills scroll horizontally instead of stacking 2 screens tall */
+  .catalogue-filter .filter-pills {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 4px;
+    max-width: 100%;
+  }
+  .catalogue-filter .filter-pills::-webkit-scrollbar {
+    display: none;
+  }
+  .catalogue-filter .filter-pill {
+    flex: 0 0 auto;
+    white-space: nowrap;
+  }
+}
+
+/* Prevent duplicate native chevron alongside custom dropdown arrow on Contact modal selects */
+.cm-field select {
+  -webkit-appearance: none;
+  -moz-appearance: none;
+  appearance: none;
+}

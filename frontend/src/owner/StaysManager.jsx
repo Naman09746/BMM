@@ -663,6 +663,7 @@ export default function StaysManager() {
                         type="button"
                         className="od-btn od-btn--decline cm-btn-sm"
                         onClick={() => setDeleteTarget(stay)}
+                        aria-label={`Delete ${stay.name}`}
                         data-testid={`delete-stay-${stay.slug}`}
                       >
                         <Trash2 size={13} />

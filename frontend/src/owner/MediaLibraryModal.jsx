@@ -23,6 +23,11 @@ export function MediaLibraryModal({ isOpen, onClose, onSelectMedia, currentSelec
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
   const [dragActive, setDragActive] = useState(false);
+  const [brokenUrls, setBrokenUrls] = useState({});
+  const markBroken = (url) => {
+    if (!url) return;
+    setBrokenUrls((prev) => (prev[url] ? prev : { ...prev, [url]: true }));
+  };
 
   const loadMedia = useCallback(async () => {
     setLoading(true);
@@ -122,7 +127,7 @@ export function MediaLibraryModal({ isOpen, onClose, onSelectMedia, currentSelec
               <p className="ws-modal-subtitle">Browse, upload, and manage verified images & video assets for the live website.</p>
             </div>
           </div>
-          <button type="button" className="ws-modal-close" onClick={onClose} data-testid="close-media-modal">
+          <button type="button" className="ws-modal-close" onClick={onClose} aria-label="Close media library" data-testid="close-media-modal">
             <X size={18} />
           </button>
         </div>
@@ -152,7 +157,7 @@ export function MediaLibraryModal({ isOpen, onClose, onSelectMedia, currentSelec
               {uploading ? <Loader2 size={14} className="od-spin" /> : <UploadCloud size={14} />}
               <span>{uploading ? "Uploading..." : "Upload New Asset"}</span>
             </label>
-            <button type="button" className="ws-btn ws-btn--ghost" onClick={loadMedia} title="Refresh media library">
+            <button type="button" className="ws-btn ws-btn--ghost" onClick={loadMedia} title="Refresh media library" aria-label="Refresh media library">
               <RefreshCw size={14} className={loading ? "od-spin" : ""} />
             </button>
           </div>
@@ -202,8 +207,13 @@ export function MediaLibraryModal({ isOpen, onClose, onSelectMedia, currentSelec
                             <Film size={26} />
                             <span>MP4 Video</span>
                           </div>
+                        ) : brokenUrls[thumbSrc] ? (
+                          <div className="ws-video-thumb" style={{ color: "#e57373", padding: 8, textAlign: "center" }}>
+                            <ImageIcon size={22} />
+                            <span style={{ fontSize: 10 }}>Missing (404)</span>
+                          </div>
                         ) : (
-                          <img src={thumbSrc} alt={item.original_name || item.filename} loading="lazy" />
+                          <img src={thumbSrc} alt={item.original_name || item.filename} loading="lazy" onError={() => markBroken(thumbSrc)} />
                         )}
                         {isSelected && <span className="ws-thumb-check"><Check size={12} /></span>}
                       </div>
@@ -221,8 +231,16 @@ export function MediaLibraryModal({ isOpen, onClose, onSelectMedia, currentSelec
               <div className="ws-details-preview">
                 {(selectedItem.content_type || "").includes("video") || (selectedItem.filename || "").endsWith(".mp4") ? (
                   <video src={resolveBackendMedia(selectedItem.url)} controls style={{ width: "100%", maxHeight: 180, borderRadius: 8 }} />
+                ) : brokenUrls[resolveBackendMedia(selectedItem.url || selectedItem.filename)] ? (
+                  <div className="ws-alert ws-alert--error" style={{ margin: 0, fontSize: 12 }}>
+                    This file returned 404 (likely uploaded before Cloudflare R2 was enabled). Upload a replacement or delete this stale record.
+                  </div>
                 ) : (
-                  <img src={resolveBackendMedia(selectedItem.url || selectedItem.filename)} alt={selectedItem.filename} />
+                  <img
+                    src={resolveBackendMedia(selectedItem.url || selectedItem.filename)}
+                    alt={selectedItem.filename}
+                    onError={() => markBroken(resolveBackendMedia(selectedItem.url || selectedItem.filename))}
+                  />
                 )}
               </div>
 

@@ -1,6 +1,5 @@
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { motion } from "framer-motion";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { getStays, getTiers } from "./data";
 import { useLiveStays } from "../contentStore";
@@ -19,7 +18,7 @@ function Row({ title, sub, items, search, testId, more }) {
       <div className="sx-row__nav"><button type="button" className="sx-icon-btn" onClick={() => scroll(-1)} aria-label="Scroll left" data-testid={`${testId}-left`}><ChevronLeft size={16} /></button><button type="button" className="sx-icon-btn" onClick={() => scroll(1)} aria-label="Scroll right" data-testid={`${testId}-right`}><ChevronRight size={16} /></button></div>
     </div>
     <div className="sx-row__track" ref={track} data-hscroll>
-      {items.map((s, i) => <motion.div key={s.slug} className="sx-row__item" initial={{ opacity: 0, y: 12 }} whileInView={{ opacity: 1, y: 0 }} viewport={{ once: true }} transition={{ duration: 0.25, delay: i * 0.03 }}><ListingCard stay={s} search={search} variant="row" /></motion.div>)}
+      {items.map((s) => <div key={s.slug} className="sx-row__item"><ListingCard stay={s} search={search} variant="row" /></div>)}
     </div>
   </section>;
 }

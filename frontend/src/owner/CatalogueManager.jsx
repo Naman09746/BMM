@@ -84,13 +84,17 @@ export default function CatalogueManager() {
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
 
-  const fetchCatalogue = useCallback(async () => {
+  const fetchCatalogue = useCallback(async (retryCount = 0) => {
     setLoading(true);
     setError("");
     try {
       const data = await api("/catalogue?all=true");
       setItems(Array.isArray(data) ? data : []);
     } catch (err) {
+      if (retryCount < 1) {
+        await new Promise((r) => setTimeout(r, 400));
+        return fetchCatalogue(retryCount + 1);
+      }
       setError(err.message || "Failed to load catalogue items");
     } finally {
       setLoading(false);
@@ -549,6 +553,7 @@ export default function CatalogueManager() {
                         type="button"
                         className="od-btn od-btn--decline cm-btn-sm"
                         onClick={() => setDeleteTarget(item)}
+                        aria-label={`Delete ${item.name}`}
                         data-testid={`delete-catalogue-${item.slug}`}
                       >
                         <Trash2 size={13} />

@@ -96,7 +96,7 @@ export function BookingPanel({ stay, booked, availabilityReady = true, onGo }) {
         ? "This stay confirms automatically once dates and booking verification are complete."
         : "Booking requests are reviewed by the host within one working day. No charge until confirmed."}
     </p>
-    {nights > 0 && <div className="sx-lines"><div><span className="sx-u">{inr(stay.nightly)} × {nights} night{nights > 1 ? "s" : ""}</span><span>{inr(stay.nightly * nights)}</span></div><div className="sx-lines__total"><span>Total</span><span>{inr(stay.nightly * nights)}</span></div></div>}
+    {nights > 0 && <div className="sx-lines"><div><span className="sx-u">{`${inr(stay.nightly)} × ${nights} night${nights > 1 ? "s" : ""}`}</span><span>{inr(stay.nightly * nights)}</span></div><div className="sx-lines__total"><span>Total</span><span>{inr(stay.nightly * nights)}</span></div></div>}
   </div><a className="sx-report" href={`mailto:info@bdsmarvel.com?subject=${encodeURIComponent(`Report listing: ${stay.name}`)}`} data-testid="report-listing"><Flag size={15} /> Report this listing</a></div>;
 }
 
