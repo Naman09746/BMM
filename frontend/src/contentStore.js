@@ -112,7 +112,7 @@ export const DEFAULT_ABOUT = {
     { name: "Formwork", role: "Structure & Site Management", image: "photo-1503387762-592deb58ef4e" },
     { name: "Vignette", role: "Design & Execution", image: "photo-1600585154340-be6161a56a0c" },
     { name: "Head of Craft", role: "Workshop & Fabrication", image: "photo-1600607687939-ce8a6c25118c" },
-    { name: "Head of Living Studio", role: "B&B & Client Experience", image: "photo-1600566753190-17f0baa2a6c3" }
+    { name: "Head of Living Studio", role: "Stays & Client Experience", image: "photo-1600566753190-17f0baa2a6c3" }
   ]
 };
 
@@ -201,7 +201,16 @@ export function ContentProvider({ children }) {
           const nextHero = contentRes.hero && typeof contentRes.hero === "object" && Object.keys(contentRes.hero).length > 0 ? { ...DEFAULT_HERO, ...contentRes.hero } : DEFAULT_HERO;
           const nextApproach = Array.isArray(contentRes.approach) && contentRes.approach.length > 0 ? contentRes.approach : DEFAULT_APPROACH;
           const nextClients = Array.isArray(contentRes.clients) && contentRes.clients.length > 0 ? contentRes.clients : DEFAULT_CLIENTS;
-          const nextDivisions = Array.isArray(contentRes.divisions) && contentRes.divisions.length > 0 ? contentRes.divisions : DEFAULT_DIVISIONS;
+          const nextDivisions = Array.isArray(contentRes.divisions) && contentRes.divisions.length > 0
+            ? contentRes.divisions.map((div) => {
+                const fallback = DEFAULT_DIVISIONS.find((d) => d.slug === div?.slug) || {};
+                return {
+                  ...fallback,
+                  ...div,
+                  services: Array.isArray(div?.services) && div.services.length > 0 ? div.services : (fallback.services || []),
+                };
+              })
+            : DEFAULT_DIVISIONS;
           const nextAbout = contentRes.about && typeof contentRes.about === "object" && Object.keys(contentRes.about).length > 0 ? { ...DEFAULT_ABOUT, ...contentRes.about } : DEFAULT_ABOUT;
           const nextLivingStudio = contentRes.living_studio && typeof contentRes.living_studio === "object" && Object.keys(contentRes.living_studio).length > 0 ? { ...DEFAULT_LIVING_STUDIO, ...contentRes.living_studio } : DEFAULT_LIVING_STUDIO;
           const nextSeo = contentRes.seo && typeof contentRes.seo === "object" ? contentRes.seo : {};

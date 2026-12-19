@@ -155,7 +155,15 @@ function SegmentPage() {
   const { slug } = useParams();
   const projects = useProjects();
   const { divisions } = useSiteContent();
-  const segment = (divisions || []).find((item) => item.slug === slug) || segments.find((item) => item.slug === slug) || segments[0];
+  const staticSeg = segments.find((item) => item.slug === slug) || segments[0];
+  const liveSeg = (divisions || []).find((item) => item.slug === slug);
+  const segment = liveSeg
+    ? {
+        ...staticSeg,
+        ...liveSeg,
+        services: Array.isArray(liveSeg.services) && liveSeg.services.length ? liveSeg.services : (staticSeg.services || []),
+      }
+    : staticSeg;
   const related = projects.filter((item) => item.segment === segment.name);
   const extra = serviceExtras[segment.slug];
   const { openConsult } = useConsultation();
@@ -165,17 +173,17 @@ function SegmentPage() {
   const projectsFirst = segment.slug === "interior-designing";
   const workSection = <section className="detail-work">
     <div className="detail-intro"><span className="section-index">{projectsFirst ? "01" : extra?.catalogue ? "03" : "02"} — SELECTED PROJECTS</span><h2>Work in the<br /><em>material.</em></h2></div>
-    <div className="mini-work-grid">{(related.length ? related : projects.slice(0, 2)).map((work) => <Link to={`/projects/${work.slug}`} className="mini-work" key={work.title} data-testid={`agency-work-${work.slug}`}><img src={img(work.image, 1200)} alt="" loading="lazy" decoding="async" /><div><div className="mini-work__text"><span>{work.category} · {work.year}</span><h3>{work.title}</h3></div><ArrowUpRight size={18} /></div></Link>)}</div>
+    <div className="mini-work-grid">{(related.length ? related : projects.slice(0, 2)).map((work) => <Link to={`/projects/${work.slug}`} className="mini-work" key={work.title} data-testid={`agency-work-${work.slug}`}><img src={img(work.image, 1200)} alt={work.title} loading="lazy" decoding="async" /><div><div className="mini-work__text"><span>{work.category} · {work.year}</span><h3>{work.title}</h3></div><ArrowUpRight size={18} /></div></Link>)}</div>
   </section>;
-  return <main className={`detail-page detail-page--${segment.tone}`} data-testid="agency-detail-page">
+  return <main className={`detail-page detail-page--${segment.tone || "sand"}`} data-testid="agency-detail-page">
     <section className="detail-hero" style={{ backgroundImage: `linear-gradient(160deg, rgba(10,8,6,.78), rgba(10,8,6,.42)), url(${img(segment.hero)})` }}>
-      <div className="detail-kicker"><span>{segment.parent.toUpperCase()} · {String(segments.indexOf(segment) + 1).padStart(2, "0")} / {String(segments.length).padStart(2, "0")}</span><Link to="/" state={{ restore: true }} data-testid="agency-detail-back-link">BACK TO NETWORK</Link></div>
+      <div className="detail-kicker"><span>{(segment.parent || segment.name || "").toUpperCase()} · {String(segments.indexOf(staticSeg) + 1).padStart(2, "0")} / {String(segments.length).padStart(2, "0")}</span><Link to="/" state={{ restore: true }} data-testid="agency-detail-back-link">BACK TO NETWORK</Link></div>
       <div className="detail-hero-grid">
         <div>
-          <p className="eyebrow">{segment.parent.toUpperCase()}</p>
+          <p className="eyebrow">{(segment.parent || segment.name || "").toUpperCase()}</p>
           <h1>{segment.name}<span className="hero-dot">.</span></h1>
           <p className="detail-lede">{segment.body}</p>
-          <div className="detail-services">{segment.services.map((service) => <span key={service}>{service}</span>)}</div>
+          <div className="detail-services">{(segment.services || []).map((service) => <span key={service}>{service}</span>)}</div>
         </div>
       </div>
     </section>
@@ -816,7 +824,8 @@ function AboutPage() {
     { name: "Head of Craft", role: "Workshop & Fabrication", image: "photo-1600607687939-ce8a6c25118c" },
     { name: "Head of Living Studio", role: "Stays & Client Experience", image: "photo-1600566753190-17f0baa2a6c3" },
   ];
-  const team = wordpressContent("team", (aboutContent?.team && aboutContent.team.length > 0) ? aboutContent.team : defaultTeam);
+  const rawTeam = wordpressContent("team", (aboutContent?.team && aboutContent.team.length > 0) ? aboutContent.team : defaultTeam);
+  const team = rawTeam.map((m) => (m?.role === "B&B & Client Experience" ? { ...m, role: "Stays & Client Experience" } : m));
   const rawLede1 = (aboutContent?.lede_1 || "is one design and build company — stone, flooring, construction and interiors, handled in-house by our own teams: Drawstones, Renest, Formwork and Vignette. One contract, one accountable team, from facade to floor to furniture.").trim();
   const cleanLede1 = rawLede1.replace(/^(?:BDSM\s*[·•-]\s*)?BDS\s*Marvel\s+/i, "");
   return <main className="about-page" data-testid="about-page">
