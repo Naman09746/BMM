@@ -913,6 +913,65 @@ class ProductionSecurityAuditTests(unittest.TestCase):
         self.assertIn("Good-Faith Takedown Procedure", legal_txt)
         self.assertIn("Force Majeure", legal_txt)
 
+    def test_startup_auth_heals_missing_pre_r2_media_and_handles_ttl_conflict(self):
+        import asyncio
+        # Seed pre-R2 broken /api/media/* refs alongside a valid R2 ref
+        self.fake_db.site_content.docs.append({
+            "_id": "sc_1",
+            "id": "global_site_content",
+            "approach": [
+                {"number": "01", "title": "MATERIAL FIRST", "image": "/api/media/img_missing_1.jpeg"},
+                {"number": "02", "title": "ONE TEAM", "image": "/api/media/img_valid_r2.webp"},
+            ],
+        })
+        self.fake_db.stays.docs.append({
+            "_id": "st_pent",
+            "slug": "atelier-penthouse",
+            "hero": "/api/media/img_missing_2.jpg",
+            "gallery": ["photo-1600607687939-ce8a6c25118c", "/api/media/img_missing_3.jpg", "/api/media/img_valid_r2.webp"],
+        })
+        self.fake_db.media.docs.extend([
+            {"filename": "img_missing_1.jpeg"},
+            {"filename": "img_missing_2.jpg"},
+            {"filename": "img_missing_3.jpg"},
+            {"filename": "img_valid_r2.webp"},
+        ])
+        # Add minimal async index/command stubs on FakeCollection & FakeDB
+        for col in self.fake_db._colls.values():
+            col.create_index = AsyncMock()
+            col.update_many = AsyncMock()
+            col.count_documents = AsyncMock(return_value=1)
+            col.insert_many = AsyncMock()
+        # Simulate MongoDB IndexOptionsConflict on updated_at TTL upgrade
+        async def _conflict_index(keys, **kwargs):
+            if keys == "updated_at":
+                raise RuntimeError("IndexOptionsConflict")
+        self.fake_db.login_attempts.create_index = _conflict_index
+        self.fake_db.command = AsyncMock(return_value={"ok": 1})
+
+        def _fake_get_object(path, allow_private=False):
+            if "img_valid_r2.webp" in path:
+                return b"RIFFWEBP", "image/webp"
+            raise server.HTTPException(status_code=404, detail="missing")
+
+        with patch.object(server, "_r2_config", return_value=("https://r2", "b", "k", "s", "auto")), \
+             patch.object(server, "get_object", side_effect=_fake_get_object):
+            asyncio.run(server.startup_auth())
+
+        # collMod should have handled TTL conflict cleanly
+        self.fake_db.command.assert_awaited()
+        # Missing refs healed to seed photo IDs; valid R2 ref untouched
+        sc_doc = self.fake_db.site_content.docs[0]
+        self.assertEqual(sc_doc["approach"][0]["image"], "photo-1618221195710-dd6b41faaea6")
+        self.assertEqual(sc_doc["approach"][1]["image"], "/api/media/img_valid_r2.webp")
+        pent = [s for s in self.fake_db.stays.docs if s.get("slug") == "atelier-penthouse"][0]
+        self.assertEqual(pent["hero"], "photo-1756906838752-0b514ab37479")
+        self.assertEqual(pent["gallery"][1], "photo-1600607687939-ce8a6c25118c")
+        self.assertEqual(pent["gallery"][2], "/api/media/img_valid_r2.webp")
+        # Dead media records removed, valid one kept
+        remaining_media = [m["filename"] for m in self.fake_db.media.docs]
+        self.assertEqual(remaining_media, ["img_valid_r2.webp"])
+
 
 if __name__ == "__main__":
     unittest.main()

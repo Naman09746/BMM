@@ -3681,7 +3681,18 @@ async def startup_auth():
         await db.user_sessions.create_index("session_token", unique=True)
         await db.user_sessions.create_index("expires_at", expireAfterSeconds=0)
         await db.login_attempts.create_index("identifier")
-        await db.login_attempts.create_index("updated_at", expireAfterSeconds=172800)
+        try:
+            await db.login_attempts.create_index("updated_at", expireAfterSeconds=172800)
+        except Exception as ttl_exc:
+            # Existing deployments may already have updated_at_1 with expireAfterSeconds=86400;
+            # update TTL cleanly via collMod without aborting remaining startup indexes.
+            try:
+                await db.command({
+                    "collMod": "login_attempts",
+                    "index": {"keyPattern": {"updated_at": 1}, "expireAfterSeconds": 172800},
+                })
+            except Exception:
+                logger.warning("login_attempts TTL update notice: %s", ttl_exc)
         await db.rate_limits.create_index("expires_at", expireAfterSeconds=0)
         await db.bookings.create_index([("stay", 1), ("status", 1), ("check_in", 1), ("check_out", 1)])
         await db.bookings.create_index([("user_id", 1), ("created_at", -1)])
@@ -3805,7 +3816,7 @@ async def startup_auth():
 
     # Self-heal legacy pre-R2 /api/media/* URLs that were lost on ephemeral disk prior to R2 enablement.
     # Valid objects present in R2 or on local disk are never touched.
-    if _r2_configured():
+    if _r2_config():
         try:
             async def _media_exists(url: str) -> bool:
                 if not isinstance(url, str) or not url.startswith("/api/media/"):
@@ -3840,11 +3851,13 @@ async def startup_auth():
                     new_approach.append(item)
                 if changed:
                     await db.site_content.update_one({"id": "global_site_content"}, {"$set": {"approach": new_approach}})
-                    _invalidate_site_content_cache()
+                    global _site_content_cache, _site_content_cache_ts
+                    _site_content_cache = None
+                    _site_content_cache_ts = 0.0
 
             st_seed_path = ROOT_DIR / "stays_seed.json"
             st_seed = {s["slug"]: s for s in (json.loads(st_seed_path.read_text()) if st_seed_path.exists() else []) if isinstance(s, dict) and s.get("slug")}
-            async for stay_doc in db.stays.find({"$or": [{"hero": {"$regex": r"^/api/media/"}}, {"gallery": {"$regex": r"^/api/media/"}}]}):
+            for stay_doc in await db.stays.find({}).to_list(1000):
                 slug = stay_doc.get("slug")
                 seed_stay = st_seed.get(slug, {})
                 updates = {}
