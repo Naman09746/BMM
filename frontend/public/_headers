@@ -11,3 +11,35 @@
 
 /hero/*
   Cache-Control: public, max-age=2592000
+
+/owner
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/owner/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/studio
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/studio/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/stays/account
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/stays/trips
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/reset-password
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/verify-email
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private

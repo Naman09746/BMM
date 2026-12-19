@@ -29,7 +29,7 @@ export function PhotoCarousel({ stay, width = 720 }) {
   };
   return <div className="sx-carousel" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
     <div className="sx-carousel__track" style={{ transform: `translateX(-${i * 100}%)` }}>
-      {stay.gallery.map((id, k) => <img key={k} src={img(id, width)} alt={k === 0 ? stay.name : ""} loading="lazy" draggable={false} />)}
+      {stay.gallery.map((id, k) => <img key={k} src={img(id, width)} alt={k === 0 ? stay.name : ""} loading="lazy" draggable={false} onError={(e) => { if (!e.currentTarget.dataset.fb) { e.currentTarget.dataset.fb = "1"; e.currentTarget.src = img("photo-1600607687939-ce8a6c25118c", width); } }} />)}
     </div>
     <button type="button" className="sx-carousel__btn sx-carousel__btn--l" onClick={(e) => go(e, -1)} aria-label="Previous photo" data-testid={`carousel-prev-${stay.slug}`}><ChevronLeft size={16} /></button>
     <button type="button" className="sx-carousel__btn sx-carousel__btn--r" onClick={(e) => go(e, 1)} aria-label="Next photo" data-testid={`carousel-next-${stay.slug}`}><ChevronRight size={16} /></button>
@@ -54,7 +54,7 @@ export function ListingCard({ stay, search, active, onHover, unavailable, varian
       {variant !== "row" && <span className="sx-muted">{stay.name}</span>}
       {variant !== "row" && <span className="sx-muted">{stay.bedrooms} bedroom{stay.bedrooms > 1 ? "s" : ""} · {stay.beds} bed{stay.beds > 1 ? "s" : ""} · sleeps {stay.guests}</span>}
       <span className="sx-card__price" data-testid={`listing-price-${stay.slug}`}><b>{p.amount}</b> {p.unit}</span>
-      {variant === "row" && <span className="sx-card__fees">Prices include all fees</span>}
+      {variant === "row" && <span className="sx-card__fees">No platform fees · taxes if applicable</span>}
       {unavailable && <span className="sx-unavail" data-testid={`listing-unavailable-${stay.slug}`}>Booked for your dates</span>}
     </div>
   </Link>;

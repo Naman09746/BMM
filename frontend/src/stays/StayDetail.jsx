@@ -75,7 +75,7 @@ export function BookingPanel({ stay, booked, availabilityReady = true, onGo }) {
     if (guestCount(search) > stay.guests) { setError(`This stay sleeps up to ${stay.guests} guests.`); setOpen("guests"); return; }
     onGo(mode);
   };
-  return <div className="sx-bookwrap"><div className="sx-feepill" data-testid="booking-fee-note"><Tag size={18} /> No added fees — price as listed</div><div className="sx-book" data-testid="booking-panel">
+  return <div className="sx-bookwrap"><div className="sx-feepill" data-testid="booking-fee-note"><Tag size={18} /> No platform fees · taxes if applicable shown before confirmation</div><div className="sx-book" data-testid="booking-panel">
     <div className="sx-book__price"><span><b className="sx-u" data-testid="booking-panel-price">{nights ? inr(stay.nightly * nights) : inr(stay.nightly)}</b> {nights ? `for ${nights} night${nights > 1 ? "s" : ""}` : "night"}</span></div>
     <div className="sx-book__box">
       <button type="button" className="sx-book__cell" onClick={() => setOpen(open === "dates" ? null : "dates")} data-testid="booking-panel-checkin"><span>CHECK-IN</span><strong>{search.checkIn ? numDate(search.checkIn) : "Add date"}</strong></button>
@@ -168,7 +168,7 @@ export default function StayDetail() {
       <div className="sx-detail__bar"><h1 className="sx-detail__title" data-testid="detail-title">{stay.name}</h1>
         <div className="sx-detail__acts"><button type="button" className="sx-link" onClick={share} data-testid="detail-share"><Share size={16} /> {shared || "Share"}</button><span className="sx-detail__save"><HeartButton slug={stay.slug} className="sx-heart--inline" /> Save</span></div></div>
       <div className={`sx-photos sx-photos--count-${displayCount}`} id="sx-photos" ref={photosRef} data-testid="detail-photos">
-        {displayPhotos.map((id, k) => <button type="button" key={k} className={`sx-photos__cell sx-photos__cell--${k}`} onClick={() => setGallery({ open: true, start: k })} aria-label={`Open photo ${k + 1}`} data-testid={`detail-photo-${k}`}><img src={img(id, k === 0 ? 1400 : 700)} alt={k === 0 ? stay.name : ""} /></button>)}
+        {displayPhotos.map((id, k) => <button type="button" key={k} className={`sx-photos__cell sx-photos__cell--${k}`} onClick={() => setGallery({ open: true, start: k })} aria-label={`Open photo ${k + 1}`} data-testid={`detail-photo-${k}`}><img src={img(id, k === 0 ? 1400 : 700)} alt={k === 0 ? stay.name : ""} onError={(e) => { if (!e.currentTarget.dataset.fb) { e.currentTarget.dataset.fb = "1"; e.currentTarget.src = img("photo-1600607687939-ce8a6c25118c", k === 0 ? 1400 : 700); } }} /></button>)}
         <button type="button" className="sx-photos__all" onClick={() => setGallery({ open: true, start: 0 })} data-testid="detail-show-all-photos"><Grid3x3 size={15} /> Show all {photoCount > 1 ? `${photoCount} photos` : "photos"}</button>
       </div>
       <div className="sx-detail__grid">

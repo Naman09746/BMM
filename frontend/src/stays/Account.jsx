@@ -32,7 +32,8 @@ export default function Account() {
   usePageTitle("My account | BDSM Stays");
   const navigate = useNavigate();
   const location = useLocation();
-  const returnTo = location.state?.from || "/stays";
+  const rawFrom = location.state?.from;
+  const returnTo = (typeof rawFrom === "string" && rawFrom.startsWith("/") && !rawFrom.startsWith("//")) ? rawFrom : "/stays";
   const { user, setUser, logout } = useAuth();
   const { favs, search } = useStays();
   const [state, setState] = useState({ trips: [], loading: true, error: "" });

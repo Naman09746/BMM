@@ -31,7 +31,9 @@ export function formatApiError(detail) {
 
 export function getAuthToken() {
   try {
-    return sessionStorage.getItem("bds_token") || localStorage.getItem("bds_token") || null;
+    // Migrate/purge any legacy localStorage token so tokens never persist past tab closure.
+    if (localStorage.getItem("bds_token")) localStorage.removeItem("bds_token");
+    return sessionStorage.getItem("bds_token") || null;
   } catch {
     return null;
   }
@@ -41,7 +43,7 @@ export function setAuthToken(token) {
   if (!token) return;
   try {
     sessionStorage.setItem("bds_token", token);
-    localStorage.setItem("bds_token", token);
+    localStorage.removeItem("bds_token");
   } catch {}
 }
 

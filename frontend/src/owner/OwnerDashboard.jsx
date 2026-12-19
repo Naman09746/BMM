@@ -21,7 +21,8 @@ import {
   Sun,
   XCircle,
 } from "lucide-react";
-import { api, useAuth, resolveBackendMedia } from "../stays/store";
+import { api, setAuthToken, useAuth, resolveBackendMedia } from "../stays/store";
+import { NotFoundPage } from "../LegalPages";
 import CatalogueManager from "./CatalogueManager";
 import StaysManager from "./StaysManager";
 import ProjectsManager from "./ProjectsManager";
@@ -68,10 +69,12 @@ export function OwnerLogin({ onSuccess, theme = "dark", onToggleTheme }) {
         setMfaData({ mfa_token: res.mfa_token, email: form.email.trim() });
         setStatus({ busy: false, error: "" });
       } else {
-        if (res.access_token) {
-          try { sessionStorage.setItem("bds_token", res.access_token); localStorage.setItem("bds_token", res.access_token); } catch {}
-        }
+        if (res.access_token) setAuthToken(res.access_token);
         setUser(res);
+        if (res.role !== "admin") {
+          setStatus({ busy: false, error: "This account does not have owner access." });
+          return;
+        }
         onSuccess?.(res);
       }
     } catch (err) {
@@ -91,9 +94,7 @@ export function OwnerLogin({ onSuccess, theme = "dark", onToggleTheme }) {
         method: "POST",
         body: { mfa_token: mfaData.mfa_token, totp_code: form.totp_code.trim() }
       });
-      if (res.access_token) {
-        try { sessionStorage.setItem("bds_token", res.access_token); localStorage.setItem("bds_token", res.access_token); } catch {}
-      }
+      if (res.access_token) setAuthToken(res.access_token);
       setUser(res);
       onSuccess?.(res);
     } catch (err) {
@@ -1096,21 +1097,34 @@ export default function OwnerDashboard({ defaultWorkspace }) {
     }
   }, [theme]);
 
-  useEffect(() => { document.title = "Owner dashboard · BDS Marvel"; }, []);
-  let body;
-  if (user === null) body = <div className="od-center" data-testid="owner-loading"><Loader2 size={26} className="od-spin" /></div>;
-  else if (!user) body = <OwnerLogin theme={theme} onToggleTheme={toggleTheme} />;
-  else if (user.role !== "admin") body = <AccessDenied name={user.name} />;
-  else body = <Dashboard initialWorkspace={defaultWorkspace} theme={theme} onToggleTheme={toggleTheme} />;
-  return <main className={`od-page theme-${theme}`} data-theme={theme} data-testid="owner-page">{body}</main>;
-}
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    let tag = document.querySelector('meta[name="robots"]');
+    const created = !tag;
+    const prevContent = tag ? tag.getAttribute("content") : null;
+    if (!tag) {
+      tag = document.createElement("meta");
+      tag.setAttribute("name", "robots");
+      document.head.appendChild(tag);
+    }
+    tag.setAttribute("content", "noindex, nofollow, noarchive");
+    return () => {
+      if (created && tag?.parentNode) tag.parentNode.removeChild(tag);
+      else if (tag && prevContent !== null) tag.setAttribute("content", prevContent);
+    };
+  }, []);
 
-function AccessDenied({ name }) {
-  const { logout } = useAuth();
-  return <div className="od-auth" data-testid="owner-denied">
-    <p className="od-kicker">BDS Marvel · Owner</p>
-    <h1>Owner access only</h1>
-    <p>You're signed in as {name}, but this account doesn't have owner permissions.</p>
-    <button type="button" className="od-btn od-btn--primary" onClick={logout} data-testid="owner-denied-logout">Sign out</button>
-  </div>;
+  useEffect(() => {
+    if (user && user.role === "admin") document.title = "Owner dashboard · BDS Marvel";
+  }, [user]);
+
+  if (user === null) return <main className="sx-page sx-center" role="status"><Loader2 size={26} className="sx-spin" /></main>;
+  // Stealth guard: hide admin portal existence from unauthenticated or non-admin visitors.
+  // Authorized staff sign in via the hidden Admin Security Gate (Ctrl+Shift+A / Cmd+Shift+A).
+  if (!user || user.role !== "admin") return <NotFoundPage />;
+  return (
+    <main className={`od-page theme-${theme}`} data-theme={theme} data-testid="owner-page">
+      <Dashboard initialWorkspace={defaultWorkspace} theme={theme} onToggleTheme={toggleTheme} />
+    </main>
+  );
 }

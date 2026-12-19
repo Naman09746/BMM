@@ -400,6 +400,7 @@ function ProductQuoteModal({ open, onClose, details }) {
       </div>
       {status.state === "sent" ? <div className="contact-modal__success" data-testid="product-quote-success"><Check size={40} /><h3>Quote request received.</h3><p>{formSettings("quote-requests")?.success_message || "Your request has been received."}</p><button onClick={onClose} data-testid="product-quote-done">CLOSE</button></div> : <form className="contact-modal__form" onSubmit={submit} data-testid="product-quote-form">
         <DynamicFields slug="quote-requests" form={form} setForm={setForm} firstFieldRef={firstFieldRef}  />
+        <p className="cm-field--full" style={{ fontSize: 11.5, lineHeight: 1.5, color: "rgba(244,239,230,0.72)", margin: "2px 0 0" }}>Privacy notice: BDSMarvel uses these details solely to prepare your product quotation — never sold or used for spam. Read our <Link to="/privacy-policy" onClick={onClose} style={{ color: "var(--acid)", textDecoration: "underline" }}>Privacy Policy</Link>.</p>
         {status.state === "error" && <div className="cm-error" data-testid="product-quote-error">{status.error}</div>}
         <button type="submit" className="cm-submit" disabled={status.state === "sending" || !formSettings("quote-requests")?.enabled} data-testid="product-quote-submit">{status.state === "sending" ? <><Loader2 size={16} className="cm-spin" /> Sending…</> : <>{formSettings("quote-requests")?.submit_label || "REQUEST QUOTE"} <ArrowUpRight size={16} /></>}</button>
       </form>}
@@ -560,7 +561,7 @@ function ExperiencePage() {
       </div>
     </section>
     <section className="experience-cta">
-      <div><span className="section-index">READY WHEN YOU ARE</span><h2>Book a night at<br /><em>the Living Studio.</em></h2><p>Availability is limited — we host a handful of stays each month between site visits.</p></div>
+      <div><span className="section-index">READY WHEN YOU ARE</span><h2>Book a night at<br /><em>the Living Studio.</em></h2><p>Stays are hosted by appointment around our studio schedule — send your preferred dates to check availability.</p></div>
       <Link to="/stays?start=where" className="np-btn np-btn--solid experience-cta__btn" data-testid="experience-book-second">REQUEST A NIGHT <ArrowUpRight size={16} /></Link>
     </section>
   </main>;
@@ -716,15 +717,15 @@ function StaysCategoryPage() {
 }
 
 function ContactPage() {
-  usePageMeta("Contact Us | BDSM · BDS Marvel", "Talk to BDSM · BDS Marvel about your project — studios in Mumbai, Kishangarh, Gurugram, Pune, New Delhi and Goa. We reply within one working day.");
+  usePageMeta("Contact Us | BDSM · BDS Marvel", "Talk to BDSMarvel about your project — head office in Jaipur, Rajasthan, serving residential, commercial, and hospitality projects across India.");
   const { setOpen } = useContact();
   const cities = wordpressContent("cities", [
-    { code: "MUM", brand: "BDSM", city: "Mumbai", address: "Sales & Design Studio · Kalina, Santacruz East, Mumbai, Maharashtra 400098" },
-    { code: "KSN", brand: "DRAWSTONES", city: "Kishangarh", address: "Marble Workshop · RIICO Marble Zone, Kishangarh, Ajmer, Rajasthan 305801" },
-    { code: "GGN", brand: "RENEST", city: "Gurugram", address: "Flooring Warehouse · Sector 49, Sohna Road, Gurugram, Haryana 122018" },
-    { code: "PNE", brand: "FORMWORK", city: "Pune", address: "Construction Office · Baner-Pashan Link Road, Pune, Maharashtra 411045" },
-    { code: "DEL", brand: "VIGNETTE", city: "New Delhi", address: "Interior Design Studio · Shahpur Jat, New Delhi 110049" },
-    { code: "GOA", brand: "LIVING STUDIO", city: "Goa", address: "BDSM Living Studio · Assagao, Bardez, North Goa 403507" },
+    { code: "JAI", brand: "BDSMARVEL", city: "Jaipur (Head Office)", address: "Jaipur, Rajasthan, India · Visits by appointment (full registered office street address will be published upon final registration)." },
+    { code: "KSN", brand: "DRAWSTONES", city: "Rajasthan Stone Desk", address: "Marble & Stone Sourcing, Carving & Architectural Fabrication · Serving Rajasthan & Pan-India by appointment." },
+    { code: "REN", brand: "RENEST", city: "Flooring Desk", address: "SPC, Engineered Wood & Commercial Flooring Specification · Sample dispatches & installations across India." },
+    { code: "FRM", brand: "FORMWORK", city: "Construction Desk", address: "Turnkey Civil, Structure & Fit-out Execution · Site consultations scheduled across India." },
+    { code: "VGN", brand: "VIGNETTE", city: "Interiors & Decor Desk", address: "Interior Design, Lighting & Bespoke Joinery · Remote & on-site consultations Pan-India." },
+    { code: "STY", brand: "LIVING STUDIO", city: "Stays & Walkthroughs", address: "Curated Material Stays & Studio Walkthroughs · Exact property address is shared upon booking confirmation." },
   ]);
   const [active, setActive] = useState(0);
   return <main className="contact-page" data-testid="contact-page">
@@ -1037,10 +1038,11 @@ function ConsultationModal() {
         <span className="section-index">REQUEST A CONSULTATION</span>
         <h2>Let's plan it<br /><em>together.</em></h2>
         <p>Tell us about your project and pick the service you need guidance on. Our specialist will reply within one working day.</p>
-        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Mumbai · Kishangarh · Gurugram</span></div>
+        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Jaipur, Rajasthan · Serving Pan-India</span></div>
       </div>
       {status.state === "sent" ? <div className="contact-modal__success" data-testid="consultation-modal-success"><Check size={40} /><h3>Thanks — we've got it.</h3><p>{formSettings("consultations")?.success_message || "Your request has been received."}</p><button onClick={closeConsult} data-testid="consultation-modal-done">CLOSE</button></div> : <form className="contact-modal__form" onSubmit={submit} data-testid="consultation-modal-form">
         <DynamicFields slug="consultations" form={form} setForm={setForm} firstFieldRef={firstFieldRef} options={{ service: [{value:"",label:"Select a service"}, ...consultServices], projectType: [] }} file={file} setFile={setFile} />
+        <p className="cm-field--full" style={{ fontSize: 11.5, lineHeight: 1.5, color: "rgba(244,239,230,0.72)", margin: "2px 0 0" }}>Privacy notice: BDSMarvel uses your contact details and optional uploaded drawings solely to review your brief — never sold or shared for marketing. Read our <Link to="/privacy-policy" onClick={closeConsult} style={{ color: "var(--acid)", textDecoration: "underline" }}>Privacy Policy</Link>.</p>
         {status.state === "error" && <div className="cm-error" data-testid="consultation-modal-error">{status.error}</div>}
         <button type="submit" className="cm-submit" disabled={status.state === "sending" || !formSettings("consultations")?.enabled} data-testid="consultation-modal-submit">{status.state === "sending" ? <><Loader2 size={16} className="cm-spin" /> Sending…</> : <>{formSettings("consultations")?.submit_label || "REQUEST CONSULTATION"} <ArrowUpRight size={16} /></>}</button>
       </form>}
@@ -1104,10 +1106,11 @@ function SampleModal() {
         <span className="section-index">REQUEST A QUOTE</span>
         <h2>Get a price for<br /><em>your project.</em></h2>
         <p data-testid="sample-modal-product">{product}{brand ? ` · ${brand}` : ""} — tell us a little about your project and we will come back with pricing and lead times within one working day. Add a delivery or site address if you would also like physical samples.</p>
-        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Mumbai · Kishangarh · Gurugram</span></div>
+        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Jaipur, Rajasthan · Serving Pan-India</span></div>
       </div>
       {status.state === "sent" ? <div className="contact-modal__success" data-testid="sample-modal-success"><Check size={40} /><h3>Quote request received.</h3><p>{formSettings("sample-requests")?.success_message || "Your request has been received."}</p><button onClick={closeSample} data-testid="sample-modal-done">CLOSE</button></div> : <form className="contact-modal__form" onSubmit={submit} data-testid="sample-modal-form">
         <DynamicFields slug="sample-requests" form={form} setForm={setForm} firstFieldRef={firstFieldRef}  />
+        <p className="cm-field--full" style={{ fontSize: 11.5, lineHeight: 1.5, color: "rgba(244,239,230,0.72)", margin: "2px 0 0" }}>Privacy notice: BDSMarvel uses these details solely to quote pricing and arrange requested samples. Read our <Link to="/privacy-policy" onClick={closeSample} style={{ color: "var(--acid)", textDecoration: "underline" }}>Privacy Policy</Link>.</p>
         {status.state === "error" && <div className="cm-error" data-testid="sample-modal-error">{status.error}</div>}
         <button type="submit" className="cm-submit" disabled={status.state === "sending" || !formSettings("sample-requests")?.enabled} data-testid="sample-modal-submit">{status.state === "sending" ? <><Loader2 size={16} className="cm-spin" /> Sending…</> : <>{formSettings("sample-requests")?.submit_label || "REQUEST QUOTE"} <ArrowUpRight size={16} /></>}</button>
       </form>}
@@ -1175,10 +1178,11 @@ function InquiryModal() {
         <span className="section-index">MAKE AN INQUIRY</span>
         <h2>Pricing, stock<br /><em>and lead times.</em></h2>
         <p data-testid="inquiry-modal-brand">Enquiring under {brand}. Tell us what you need and roughly how much — the {brand} desk replies within one working day.</p>
-        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Mumbai · Kishangarh · Gurugram</span></div>
+        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Jaipur, Rajasthan · Serving Pan-India</span></div>
       </div>
       {status.state === "sent" ? <div className="contact-modal__success" data-testid="inquiry-modal-success"><Check size={40} /><h3>Inquiry sent.</h3><p>{formSettings("product-inquiries")?.success_message || "Your request has been received."}</p><button onClick={closeInquiry} data-testid="inquiry-modal-done">CLOSE</button></div> : <form className="contact-modal__form" onSubmit={submit} data-testid="inquiry-modal-form">
         <DynamicFields slug="product-inquiries" form={form} setForm={setForm} firstFieldRef={firstFieldRef} options={{ product: [{value:"",label:"Multiple / not sure yet"}, ...productOptions] }} />
+        <p className="cm-field--full" style={{ fontSize: 11.5, lineHeight: 1.5, color: "rgba(244,239,230,0.72)", margin: "2px 0 0" }}>Privacy notice: BDSMarvel uses these details solely to reply with pricing and availability. Read our <Link to="/privacy-policy" onClick={closeInquiry} style={{ color: "var(--acid)", textDecoration: "underline" }}>Privacy Policy</Link>.</p>
         {status.state === "error" && <div className="cm-error" data-testid="inquiry-modal-error">{status.error}</div>}
         <button type="submit" className="cm-submit" disabled={status.state === "sending" || !formSettings("product-inquiries")?.enabled} data-testid="inquiry-modal-submit">{status.state === "sending" ? <><Loader2 size={16} className="cm-spin" /> Sending…</> : <>{formSettings("product-inquiries")?.submit_label || "SEND INQUIRY"} <ArrowUpRight size={16} /></>}</button>
       </form>}

@@ -247,7 +247,7 @@ function Header() {
     pathname === "/reset-password" ||
     pathname === "/verify-email" ||
     isCatalogueProduct ||
-    (onOwner && adminTheme !== "dark")
+    (onOwner && user && user.role === "admin" && adminTheme !== "dark")
   );
   const accountName = user && user.name ? user.name : user && user.email ? user.email : "";
   const accountInitials = accountName.trim().split(/\s+/).map((w) => w[0]).slice(0, 2).join("").toUpperCase();
@@ -1059,10 +1059,11 @@ function ContactModal() {
         <span className="section-index">START A PROJECT</span>
         <h2>Let's build<br /><em>something together.</em></h2>
         <p>Tell us about your project — stone, flooring, construction or interiors. One team handles all of it, and we reply within one working day.</p>
-        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Mumbai · Kishangarh · Gurugram</span></div>
+        <div className="contact-modal__meta"><span>info@bdsmarvel.com</span><span>Jaipur, Rajasthan · Serving Pan-India</span></div>
       </div>
       {status.state === "sent" ? <div className="contact-modal__success" data-testid="contact-modal-success"><Check size={40} /><h3>Thanks — we've got it.</h3><p>{formSettings("inquiries")?.success_message || "Your request has been received."}</p><button onClick={() => setOpen(false)} data-testid="contact-modal-done">CLOSE</button></div> : <form className="contact-modal__form" onSubmit={submit} data-testid="contact-modal-form">
         <DynamicFields slug="inquiries" form={form} setForm={setForm} firstFieldRef={firstFieldRef} options={{ segment: [{value:"",label:"Not sure yet"}, ...segments.map(s => s.name)] }} />
+        <p className="cm-field--full" style={{ fontSize: 11.5, lineHeight: 1.5, color: "rgba(244,239,230,0.72)", margin: "2px 0 0" }}>Privacy notice: BDSMarvel uses these details solely to respond to your enquiry — never sold or used for spam. Read our <Link to="/privacy-policy" onClick={() => setOpen(false)} style={{ color: "var(--acid)", textDecoration: "underline" }}>Privacy Policy</Link>.</p>
         {status.state === "error" && <div className="cm-error" data-testid="contact-modal-error">{status.error}</div>}
         <button type="submit" className="cm-submit" disabled={status.state === "sending" || !formSettings("inquiries")?.enabled} data-testid="contact-modal-submit">{status.state === "sending" ? <><Loader2 size={16} className="cm-spin" /> Sending…</> : <>{formSettings("inquiries")?.submit_label || "SEND INQUIRY"} <ArrowUpRight size={16} /></>}</button>
       </form>}

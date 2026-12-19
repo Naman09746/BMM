@@ -86,7 +86,21 @@ async def readiness_check():
         raise HTTPException(status_code=503, detail="Database unavailable")
 
 
+_ADMIN_ALLOWED_NETWORKS = tuple(
+    ipaddress.ip_network(value.strip(), strict=False)
+    for value in os.getenv("ADMIN_ALLOWED_IPS", "").split(",") if value.strip()
+)
+
+
 async def require_admin(request: Request) -> dict:
+    if _ADMIN_ALLOWED_NETWORKS:
+        client = _client_ip(request)
+        try:
+            addr = ipaddress.ip_address(client)
+            if not any(addr in net for net in _ADMIN_ALLOWED_NETWORKS):
+                raise HTTPException(status_code=403, detail="Access denied from this network.")
+        except ValueError:
+            raise HTTPException(status_code=403, detail="Access denied from this network.")
     user = await get_current_user(request)
     if user.get("role") != "admin":
         raise HTTPException(status_code=403, detail="Owner access only.")
@@ -1287,12 +1301,61 @@ def _token_issued_before_cutoff(payload: dict, user: dict) -> bool:
         return False
 
 
+_DUMMY_BCRYPT_HASH = bcrypt.hashpw(b"bdsmarvel-constant-time-guard", bcrypt.gensalt()).decode("utf-8")
+
+
 def hash_password(password: str) -> str:
     return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
 
 def verify_password(plain: str, hashed: str) -> bool:
     return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
+
+
+async def _alert_admin_lockout(email: str, ip: str, minutes: int, reason: str, request: Request = None):
+    now = datetime.now(timezone.utc)
+    cooldown_key = f"lockout_alert:{email}"
+    recent = await db.login_attempts.find_one({"identifier": cooldown_key}, {"_id": 0})
+    if recent and recent.get("locked_until"):
+        try:
+            until = datetime.fromisoformat(recent["locked_until"])
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until > now:
+                return
+        except Exception:
+            pass
+    await db.login_attempts.update_one(
+        {"identifier": cooldown_key},
+        {"$set": {"locked_until": (now + timedelta(minutes=30)).isoformat(), "updated_at": now}},
+        upsert=True,
+    )
+    try:
+        await db.audit_logs.insert_one({
+            "id": str(uuid.uuid4()),
+            "admin_id": "system",
+            "admin_email": email,
+            "action": reason,
+            "target": f"ip:{ip}",
+            "details": {"lockout_minutes": minutes},
+            "ip": ip,
+            "user_agent": (request.headers.get("user-agent") or "")[:200] if request else "",
+            "timestamp": now.isoformat(),
+        })
+    except Exception:
+        pass
+    try:
+        rows = _email_row("Account", escape(email))
+        rows += _email_row("Source IP", escape(ip))
+        rows += _email_row("Lockout duration", f"{minutes} minutes")
+        rows += _email_row("Time (UTC)", now.strftime("%d %b %Y, %H:%M UTC"))
+        await send_email(
+            to=OWNER_EMAIL,
+            subject="Security alert: repeated failed admin sign-in attempts locked",
+            html=_email_shell("SECURITY ALERT", "Brute-force protection triggered", rows, "login security monitor"),
+        )
+    except Exception as exc:
+        logger.warning("Admin lockout alert email failed: %s", exc)
 
 
 def _jwt(user_id: str, kind: str, delta: timedelta) -> str:
@@ -1554,38 +1617,81 @@ async def register(payload: RegisterIn, request: Request, response: Response, _r
 
 
 @api_router.post("/auth/login", response_model=UserOut)
-async def login(payload: LoginIn, request: Request, response: Response, _rl=Depends(rate_limit("login", max_requests=30, window_seconds=900))):
+async def login(payload: LoginIn, request: Request, response: Response, _rl=Depends(rate_limit("login", max_requests=15, window_seconds=900))):
     email = payload.email.lower()
-    identifier = f"{_client_ip(request)}:{email}"
+    ip = _client_ip(request)
+    identifier = f"{ip}:{email}"
     attempt = await db.login_attempts.find_one({"identifier": identifier}, {"_id": 0})
     acct = await db.login_attempts.find_one({"identifier": f"acct:{email}"}, {"_id": 0})
     now = datetime.now(timezone.utc)
+    lockout_tiers = (15, 60, 240, 1440)
     for a in (attempt, acct):
         if a and a.get("locked_until"):
             locked_until = datetime.fromisoformat(a["locked_until"])
             if locked_until.tzinfo is None:
                 locked_until = locked_until.replace(tzinfo=timezone.utc)
             if locked_until > now:
-                raise HTTPException(status_code=429, detail="Too many attempts. Please try again in 15 minutes.")
-            # Expired locks start a fresh window instead of retaining stale counts.
-            await db.login_attempts.delete_one({"identifier": a["identifier"]})
+                remaining_sec = max(60, int((locked_until - now).total_seconds()))
+                remaining_min = max(1, (remaining_sec + 59) // 60)
+                detail = f"Too many attempts. Please try again in {remaining_min} minutes."
+                try:
+                    exc = HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(remaining_sec)})
+                except TypeError:
+                    exc = HTTPException(status_code=429, detail=detail)
+                raise exc
+            # Preserve strike count across expired locks for progressive exponential backoff.
+            preserved_strikes = int(a.get("strikes", 0))
+            await db.login_attempts.update_one(
+                {"identifier": a["identifier"]},
+                {"$set": {"count": 0, "locked_until": None, "strikes": preserved_strikes, "updated_at": now}},
+            )
             if a is attempt:
-                attempt = None
+                attempt = {"identifier": identifier, "count": 0, "strikes": preserved_strikes}
             else:
-                acct = None
+                acct = {"identifier": f"acct:{email}", "count": 0, "strikes": preserved_strikes}
     user = await db.users.find_one({"email": email}, {"_id": 0})
-    if not user or not user.get("password_hash") or not verify_password(payload.password, user["password_hash"]):
+    is_admin_acct = bool(user and user.get("role") == "admin")
+    acct_threshold = 10 if is_admin_acct else 15
+    if not user or not user.get("password_hash"):
+        # Run constant-time bcrypt comparison against a dummy hash to prevent timing-based email enumeration.
+        dummy_hash = globals().get("_DUMMY_BCRYPT_HASH")
+        if dummy_hash:
+            try:
+                verify_password(payload.password, dummy_hash)
+            except Exception:
+                pass
+        password_ok = False
+    else:
+        password_ok = verify_password(payload.password, user["password_hash"])
+    if not password_ok:
         count = (attempt or {}).get("count", 0) + 1
-        update = {"count": count, "locked_until": (now + timedelta(minutes=15)).isoformat() if count >= 5 else None,
-                  "updated_at": now}
+        strikes = int((attempt or {}).get("strikes", 0))
+        locked_minutes = None
+        if count >= 5:
+            strikes += 1
+            locked_minutes = lockout_tiers[min(strikes - 1, len(lockout_tiers) - 1)]
+        update = {
+            "count": 0 if locked_minutes else count,
+            "strikes": strikes,
+            "locked_until": (now + timedelta(minutes=locked_minutes)).isoformat() if locked_minutes else None,
+            "updated_at": now,
+        }
         await db.login_attempts.update_one({"identifier": identifier}, {"$set": update}, upsert=True)
         acct_count = (acct or {}).get("count", 0) + 1
+        acct_strikes = int((acct or {}).get("strikes", 0))
+        acct_lock_min = None
+        if acct_count >= acct_threshold:
+            acct_strikes += 1
+            acct_lock_min = lockout_tiers[min(acct_strikes - 1, len(lockout_tiers) - 1)]
         await db.login_attempts.update_one({"identifier": f"acct:{email}"}, {"$set": {
-            "count": 0 if acct_count >= 20 else acct_count,
-            "locked_until": (now + timedelta(minutes=15)).isoformat() if acct_count >= 20 else None,
+            "count": 0 if acct_lock_min else acct_count,
+            "strikes": acct_strikes,
+            "locked_until": (now + timedelta(minutes=acct_lock_min)).isoformat() if acct_lock_min else None,
             "updated_at": now}}, upsert=True)
+        if is_admin_acct and (locked_minutes or acct_lock_min) and callable(globals().get("_alert_admin_lockout")):
+            await globals()["_alert_admin_lockout"](email, ip, acct_lock_min or locked_minutes, "admin_login_lockout", request)
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
-    if user.get("role") == "admin":
+    if is_admin_acct:
         totp_secret = user.get("totp_secret") or os.environ.get("ADMIN_TOTP_SECRET")
         totp_enabled = bool(user.get("totp_enabled") or os.environ.get("ADMIN_TOTP_SECRET"))
         if totp_enabled and totp_secret:
@@ -1602,26 +1708,43 @@ async def login(payload: LoginIn, request: Request, response: Response, _rl=Depe
                 )
             if not verify_totp(totp_secret, payload.totp_code):
                 count = (attempt or {}).get("count", 0) + 1
-                update = {"count": count, "locked_until": (now + timedelta(minutes=15)).isoformat() if count >= 5 else None,
-                          "updated_at": now}
+                strikes = int((attempt or {}).get("strikes", 0))
+                locked_minutes = None
+                if count >= 5:
+                    strikes += 1
+                    locked_minutes = lockout_tiers[min(strikes - 1, len(lockout_tiers) - 1)]
+                update = {
+                    "count": 0 if locked_minutes else count,
+                    "strikes": strikes,
+                    "locked_until": (now + timedelta(minutes=locked_minutes)).isoformat() if locked_minutes else None,
+                    "updated_at": now,
+                }
                 await db.login_attempts.update_one({"identifier": identifier}, {"$set": update}, upsert=True)
                 acct_count = (acct or {}).get("count", 0) + 1
+                acct_strikes = int((acct or {}).get("strikes", 0))
+                acct_lock_min = None
+                if acct_count >= acct_threshold:
+                    acct_strikes += 1
+                    acct_lock_min = lockout_tiers[min(acct_strikes - 1, len(lockout_tiers) - 1)]
                 await db.login_attempts.update_one({"identifier": f"acct:{email}"}, {"$set": {
-                    "count": 0 if acct_count >= 20 else acct_count,
-                    "locked_until": (now + timedelta(minutes=15)).isoformat() if acct_count >= 20 else None,
+                    "count": 0 if acct_lock_min else acct_count,
+                    "strikes": acct_strikes,
+                    "locked_until": (now + timedelta(minutes=acct_lock_min)).isoformat() if acct_lock_min else None,
                     "updated_at": now}}, upsert=True)
+                if (locked_minutes or acct_lock_min) and callable(globals().get("_alert_admin_lockout")):
+                    await globals()["_alert_admin_lockout"](email, ip, acct_lock_min or locked_minutes, "admin_mfa_lockout", request)
                 raise HTTPException(status_code=401, detail="Invalid two-factor authentication code.")
 
     await db.login_attempts.delete_many({"identifier": {"$in": [identifier, f"acct:{email}"]}})
     access_token = _issue_jwt(response, user["user_id"])
-    if user.get("role") == "admin":
+    if is_admin_acct:
         await log_admin_action(user, "admin_login", f"user:{user['user_id']}", request=request)
         await _alert_new_admin_device(request)
     return UserOut(**user, access_token=access_token)
 
 
 @api_router.post("/auth/mfa-verify", response_model=UserOut)
-async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response, _rl=Depends(rate_limit("mfa_verify", max_requests=20, window_seconds=900))):
+async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response, _rl=Depends(rate_limit("mfa_verify", max_requests=10, window_seconds=900))):
     try:
         decoded = jwt.decode(payload.mfa_token, JWT_SECRET, algorithms=[JWT_ALGORITHM])
         if decoded.get("type") != "mfa_pending":
@@ -1638,34 +1761,64 @@ async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response,
         raise HTTPException(status_code=404, detail="User not found.")
 
     email = user["email"].lower()
-    identifier = f"{_client_ip(request)}:{email}"
+    ip = _client_ip(request)
+    identifier = f"{ip}:{email}"
     attempt = await db.login_attempts.find_one({"identifier": identifier}, {"_id": 0})
     acct = await db.login_attempts.find_one({"identifier": f"acct:{email}"}, {"_id": 0})
     now = datetime.now(timezone.utc)
+    lockout_tiers = (15, 60, 240, 1440)
     for a in (attempt, acct):
         if a and a.get("locked_until"):
             locked_until = datetime.fromisoformat(a["locked_until"])
             if locked_until.tzinfo is None:
                 locked_until = locked_until.replace(tzinfo=timezone.utc)
             if locked_until > now:
-                raise HTTPException(status_code=429, detail="Too many attempts. Please try again in 15 minutes.")
-            await db.login_attempts.delete_one({"identifier": a["identifier"]})
+                remaining_sec = max(60, int((locked_until - now).total_seconds()))
+                remaining_min = max(1, (remaining_sec + 59) // 60)
+                detail = f"Too many attempts. Please try again in {remaining_min} minutes."
+                try:
+                    exc = HTTPException(status_code=429, detail=detail, headers={"Retry-After": str(remaining_sec)})
+                except TypeError:
+                    exc = HTTPException(status_code=429, detail=detail)
+                raise exc
+            preserved_strikes = int(a.get("strikes", 0))
+            await db.login_attempts.update_one(
+                {"identifier": a["identifier"]},
+                {"$set": {"count": 0, "locked_until": None, "strikes": preserved_strikes, "updated_at": now}},
+            )
             if a is attempt:
-                attempt = None
+                attempt = {"identifier": identifier, "count": 0, "strikes": preserved_strikes}
             else:
-                acct = None
+                acct = {"identifier": f"acct:{email}", "count": 0, "strikes": preserved_strikes}
 
     totp_secret = user.get("totp_secret") or os.environ.get("ADMIN_TOTP_SECRET")
     if not totp_secret or not verify_totp(totp_secret, payload.totp_code):
         count = (attempt or {}).get("count", 0) + 1
-        update = {"count": count, "locked_until": (now + timedelta(minutes=15)).isoformat() if count >= 5 else None,
-                  "updated_at": now}
+        strikes = int((attempt or {}).get("strikes", 0))
+        locked_minutes = None
+        if count >= 5:
+            strikes += 1
+            locked_minutes = lockout_tiers[min(strikes - 1, len(lockout_tiers) - 1)]
+        update = {
+            "count": 0 if locked_minutes else count,
+            "strikes": strikes,
+            "locked_until": (now + timedelta(minutes=locked_minutes)).isoformat() if locked_minutes else None,
+            "updated_at": now,
+        }
         await db.login_attempts.update_one({"identifier": identifier}, {"$set": update}, upsert=True)
         acct_count = (acct or {}).get("count", 0) + 1
+        acct_strikes = int((acct or {}).get("strikes", 0))
+        acct_lock_min = None
+        if acct_count >= 10:
+            acct_strikes += 1
+            acct_lock_min = lockout_tiers[min(acct_strikes - 1, len(lockout_tiers) - 1)]
         await db.login_attempts.update_one({"identifier": f"acct:{email}"}, {"$set": {
-            "count": 0 if acct_count >= 20 else acct_count,
-            "locked_until": (now + timedelta(minutes=15)).isoformat() if acct_count >= 20 else None,
+            "count": 0 if acct_lock_min else acct_count,
+            "strikes": acct_strikes,
+            "locked_until": (now + timedelta(minutes=acct_lock_min)).isoformat() if acct_lock_min else None,
             "updated_at": now}}, upsert=True)
+        if (locked_minutes or acct_lock_min) and callable(globals().get("_alert_admin_lockout")):
+            await globals()["_alert_admin_lockout"](email, ip, acct_lock_min or locked_minutes, "admin_mfa_lockout", request)
         raise HTTPException(status_code=401, detail="Invalid two-factor authentication code.")
 
     # Prevent single-step TOTP replay and single-use MFA token replay
@@ -3528,7 +3681,7 @@ async def startup_auth():
         await db.user_sessions.create_index("session_token", unique=True)
         await db.user_sessions.create_index("expires_at", expireAfterSeconds=0)
         await db.login_attempts.create_index("identifier")
-        await db.login_attempts.create_index("updated_at", expireAfterSeconds=86400)
+        await db.login_attempts.create_index("updated_at", expireAfterSeconds=172800)
         await db.rate_limits.create_index("expires_at", expireAfterSeconds=0)
         await db.bookings.create_index([("stay", 1), ("status", 1), ("check_in", 1), ("check_out", 1)])
         await db.bookings.create_index([("user_id", 1), ("created_at", -1)])
@@ -3626,26 +3779,102 @@ async def startup_auth():
         admins = await db.users.count_documents({"role": "admin"})
         totp_sec = os.environ.get("ADMIN_TOTP_SECRET", "").strip()
         if admins == 0 and not existing:
-            admin_password = os.environ.get("ADMIN_PASSWORD")
+            admin_password = (os.environ.get("ADMIN_PASSWORD") or "").strip()
             if not admin_password:
-                admin_password = secrets.token_urlsafe(24)
-                logger.critical("SECURITY ALERT: No ADMIN_PASSWORD set in environment. Generated one-time password: %s", admin_password)
-            doc = {
-                "user_id": f"user_{uuid.uuid4().hex[:12]}",
-                "email": admin_email,
-                "name": "BDS Marvel Admin",
-                "password_hash": hash_password(admin_password),
-                "role": "admin",
-                "created_at": datetime.now(timezone.utc).isoformat()
-            }
-            if totp_sec:
-                doc["totp_secret"] = totp_sec
-                doc["totp_enabled"] = True
-            await db.users.insert_one(doc)
+                logger.critical(
+                    "SECURITY ALERT: ADMIN_EMAIL is set but ADMIN_PASSWORD is missing. "
+                    "Skipping automatic admin creation; set ADMIN_PASSWORD or run backend/rotate_admin.py."
+                )
+            else:
+                doc = {
+                    "user_id": f"user_{uuid.uuid4().hex[:12]}",
+                    "email": admin_email,
+                    "name": "BDS Marvel Admin",
+                    "password_hash": hash_password(admin_password),
+                    "role": "admin",
+                    "created_at": datetime.now(timezone.utc).isoformat()
+                }
+                if totp_sec:
+                    doc["totp_secret"] = totp_sec
+                    doc["totp_enabled"] = True
+                await db.users.insert_one(doc)
         elif existing and totp_sec and not existing.get("totp_enabled"):
             await db.users.update_one({"email": admin_email}, {"$set": {"totp_secret": totp_sec, "totp_enabled": True}})
         elif admins == 0:
             logger.error("No admin account exists; refusing to promote or reset %s automatically. Repair the account role explicitly.", admin_email)
+
+    # Self-heal legacy pre-R2 /api/media/* URLs that were lost on ephemeral disk prior to R2 enablement.
+    # Valid objects present in R2 or on local disk are never touched.
+    if _r2_configured():
+        try:
+            async def _media_exists(url: str) -> bool:
+                if not isinstance(url, str) or not url.startswith("/api/media/"):
+                    return True
+                fname = url[len("/api/media/"):].split("?", 1)[0].strip()
+                if not fname or not re.fullmatch(r"^[a-zA-Z0-9_\-\.]+$", fname):
+                    return False
+                if (UPLOAD_DIR / fname).is_file():
+                    return True
+                try:
+                    await asyncio.to_thread(get_object, f"{APP_NAME}/media/{fname}", False)
+                    return True
+                except Exception:
+                    return False
+
+            sc_seed_path = ROOT_DIR / "site_content_seed.json"
+            sc_seed = json.loads(sc_seed_path.read_text()) if sc_seed_path.exists() else {}
+            sc_doc = await db.site_content.find_one({"id": "global_site_content"})
+            if sc_doc and isinstance(sc_doc.get("approach"), list):
+                seed_approach = sc_seed.get("approach") or []
+                changed = False
+                new_approach = []
+                for idx, item in enumerate(sc_doc["approach"]):
+                    img_url = item.get("image") if isinstance(item, dict) else None
+                    if isinstance(img_url, str) and img_url.startswith("/api/media/") and not await _media_exists(img_url):
+                        fallback_img = (seed_approach[idx].get("image") if idx < len(seed_approach) else None) or "photo-1618221195710-dd6b41faaea6"
+                        fname = img_url[len("/api/media/"):].split("?", 1)[0].strip()
+                        await db.media.delete_one({"filename": fname})
+                        item = {**item, "image": fallback_img}
+                        changed = True
+                        logger.info("Repaired missing pre-R2 approach media %s -> %s", img_url, fallback_img)
+                    new_approach.append(item)
+                if changed:
+                    await db.site_content.update_one({"id": "global_site_content"}, {"$set": {"approach": new_approach}})
+                    _invalidate_site_content_cache()
+
+            st_seed_path = ROOT_DIR / "stays_seed.json"
+            st_seed = {s["slug"]: s for s in (json.loads(st_seed_path.read_text()) if st_seed_path.exists() else []) if isinstance(s, dict) and s.get("slug")}
+            async for stay_doc in db.stays.find({"$or": [{"hero": {"$regex": r"^/api/media/"}}, {"gallery": {"$regex": r"^/api/media/"}}]}):
+                slug = stay_doc.get("slug")
+                seed_stay = st_seed.get(slug, {})
+                updates = {}
+                hero = stay_doc.get("hero")
+                if isinstance(hero, str) and hero.startswith("/api/media/") and not await _media_exists(hero):
+                    fname = hero[len("/api/media/"):].split("?", 1)[0].strip()
+                    await db.media.delete_one({"filename": fname})
+                    updates["hero"] = seed_stay.get("hero") or "photo-1600607687939-ce8a6c25118c"
+                    logger.info("Repaired missing pre-R2 stay hero %s (%s) -> %s", slug, hero, updates["hero"])
+                gallery = stay_doc.get("gallery")
+                if isinstance(gallery, list):
+                    seed_gal = seed_stay.get("gallery") or []
+                    gal_changed = False
+                    new_gal = []
+                    for g_idx, g_url in enumerate(gallery):
+                        if isinstance(g_url, str) and g_url.startswith("/api/media/") and not await _media_exists(g_url):
+                            fname = g_url[len("/api/media/"):].split("?", 1)[0].strip()
+                            await db.media.delete_one({"filename": fname})
+                            fb = (seed_gal[g_idx] if g_idx < len(seed_gal) else None) or seed_stay.get("hero") or "photo-1756906838752-0b514ab37479"
+                            new_gal.append(fb)
+                            gal_changed = True
+                            logger.info("Repaired missing pre-R2 stay gallery %s[%d] %s -> %s", slug, g_idx, g_url, fb)
+                        else:
+                            new_gal.append(g_url)
+                    if gal_changed:
+                        updates["gallery"] = new_gal
+                if updates:
+                    await db.stays.update_one({"_id": stay_doc["_id"]}, {"$set": updates})
+        except Exception as exc:
+            logger.warning("Startup orphaned-media repair notice: %s", exc)
 
 
 # Include the router in the main app (after all @api_router routes are registered)

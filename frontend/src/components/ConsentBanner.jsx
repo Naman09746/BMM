@@ -88,8 +88,9 @@ export function ConsentBanner() {
         Privacy &amp; Cookie Preferences
       </div>
       <p style={{ margin: "0 0 12px", fontSize: 13, lineHeight: 1.55, color: "#e8e3d6" }}>
-        We use essential cookies to keep sign-in and stay bookings secure. Non-essential analytics stay off unless you
-        opt in. Read our{" "}
+        We use essential cookies for sign-in and stay booking security. Non-essential usage analytics stay{" "}
+        <strong>off by default</strong> unless you opt in. Change or withdraw consent anytime via Cookie Preferences
+        in the footer. Read our{" "}
         <Link to="/privacy-policy" style={{ color: "#f5f2ea", textDecoration: "underline" }}>
           Privacy Policy
         </Link>
@@ -112,7 +113,7 @@ export function ConsentBanner() {
           onChange={(e) => setAnalytics(e.target.checked)}
           data-testid="cookie-analytics-checkbox"
         />
-        <span>Allow optional usage analytics (session replay remains disabled)</span>
+        <span>Allow optional usage analytics (session replay remains permanently disabled)</span>
       </label>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", justifyContent: "flex-end" }}>
         <button
@@ -120,11 +121,12 @@ export function ConsentBanner() {
           onClick={() => saveChoice(false)}
           data-testid="cookie-reject-btn"
           style={{
-            background: "transparent",
+            background: "#26231e",
             color: "#f5f2ea",
-            border: "1px solid rgba(245,242,234,0.35)",
+            border: "1px solid rgba(245,242,234,0.55)",
             padding: "8px 14px",
             fontSize: 11,
+            fontWeight: 600,
             letterSpacing: "0.08em",
             textTransform: "uppercase",
             cursor: "pointer",
@@ -139,7 +141,7 @@ export function ConsentBanner() {
           style={{
             background: "transparent",
             color: "#f5f2ea",
-            border: "1px solid rgba(245,242,234,0.35)",
+            border: "1px solid rgba(245,242,234,0.4)",
             padding: "8px 14px",
             fontSize: 11,
             letterSpacing: "0.08em",

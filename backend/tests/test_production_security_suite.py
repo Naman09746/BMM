@@ -855,9 +855,63 @@ class ProductionSecurityAuditTests(unittest.TestCase):
         render_txt = (ROOT / "render.yaml").read_text()
         self.assertIn("Content-Security-Policy:", headers_txt)
         self.assertIn("X-Frame-Options: DENY", headers_txt)
+        self.assertIn("X-Robots-Tag: noindex, nofollow, noarchive", headers_txt)
         self.assertIn('"single-page-application"', wrangler_txt)
         self.assertIn("healthCheckPath: /api/ready", render_txt)
         self.assertIn("R2_ENDPOINT", render_txt)
+
+    def test_admin_brute_force_progressive_lockout_and_alert(self):
+        server.send_email.reset_mock()
+        # 5 wrong attempts trigger Strike 1 (15 min lockout) + audit log + email alert
+        for _ in range(5):
+            r = self.client.post("/api/auth/login", json={"email": "owner@bdsmarvel.com", "password": "WrongPassword#1"})
+            self.assertEqual(r.status_code, 401)
+        # 6th attempt must be blocked with 429 + Retry-After header
+        blocked = self.client.post("/api/auth/login", json={"email": "owner@bdsmarvel.com", "password": "OwnerPassword#123"})
+        self.assertEqual(blocked.status_code, 429)
+        self.assertIn("Retry-After", blocked.headers)
+        self.assertTrue(any(log.get("action") == "admin_login_lockout" for log in self.fake_db.audit_logs.docs))
+        server.send_email.assert_awaited()
+
+        # Expire Strike 1 manually and verify Strike 2 escalates to 60 minutes (3600s)
+        past = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+        for doc in self.fake_db.login_attempts.docs:
+            if doc.get("identifier", "").endswith(":owner@bdsmarvel.com"):
+                doc["locked_until"] = past
+        for _ in range(5):
+            r = self.client.post("/api/auth/login", json={"email": "owner@bdsmarvel.com", "password": "WrongPassword#2"})
+            self.assertEqual(r.status_code, 401)
+        blocked2 = self.client.post("/api/auth/login", json={"email": "owner@bdsmarvel.com", "password": "OwnerPassword#123"})
+        self.assertEqual(blocked2.status_code, 429)
+        self.assertGreaterEqual(int(blocked2.headers.get("Retry-After", "0")), 3000)
+
+    def test_vibe_coded_production_hardening_guards(self):
+        pkg_txt = (ROOT / "frontend/package.json").read_text()
+        owner_txt = (ROOT / "frontend/src/owner/OwnerDashboard.jsx").read_text()
+        store_txt = (ROOT / "frontend/src/stays/store.js").read_text()
+        auth_txt = (ROOT / "frontend/src/stays/Auth.jsx").read_text()
+        sec_txt = (ROOT / "frontend/src/SecondaryPages.jsx").read_text()
+        legal_txt = (ROOT / "frontend/src/LegalPages.jsx").read_text()
+
+        # Production source maps disabled
+        self.assertIn("GENERATE_SOURCEMAP=false", pkg_txt)
+        # Unauthenticated /owner renders stealth NotFoundPage + noindex meta
+        self.assertIn("return <NotFoundPage />;", owner_txt)
+        self.assertIn("noindex, nofollow, noarchive", owner_txt)
+        # Bearer fallback stored in sessionStorage only (never written to localStorage)
+        self.assertNotIn('localStorage.setItem("bds_token"', store_txt)
+        self.assertNotIn('localStorage.setItem("bds_token"', auth_txt)
+        self.assertNotIn('localStorage.setItem("bds_token"', owner_txt)
+        # Explicit 18+ consent checkbox on registration
+        self.assertIn('data-testid="auth-register-consent"', auth_txt)
+        # No fabricated placeholder street addresses on ContactPage
+        self.assertNotIn("Kalina, Santacruz East", sec_txt)
+        self.assertNotIn("Shahpur Jat, New Delhi 110049", sec_txt)
+        # Mandatory DPDP/Legal clauses present
+        self.assertIn("Right to Nominate", legal_txt)
+        self.assertIn("Data Protection Board of India", legal_txt)
+        self.assertIn("Good-Faith Takedown Procedure", legal_txt)
+        self.assertIn("Force Majeure", legal_txt)
 
 
 if __name__ == "__main__":

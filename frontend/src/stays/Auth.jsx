@@ -10,6 +10,7 @@ export function AuthPanel({ onDone, returnTo }) {
   const { setUser } = useAuth();
   const [tab, setTab] = useState("login");
   const [form, setForm] = useState({ name: "", email: "", password: "" });
+  const [agreeTerms, setAgreeTerms] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [mfaData, setMfaData] = useState(null);
   const [totpCode, setTotpCode] = useState("");
@@ -21,9 +22,10 @@ export function AuthPanel({ onDone, returnTo }) {
     (typeof window !== "undefined" && window.__BDS_GOOGLE_OAUTH_URL) ||
     process.env.REACT_APP_GOOGLE_OAUTH_URL ||
     "";
+  const safeReturnTo = (typeof returnTo === "string" && returnTo.startsWith("/") && !returnTo.startsWith("//")) ? returnTo : null;
   const google = () => {
     if (!googleOAuthUrl) return;
-    const redirectUrl = returnTo ? window.location.origin + returnTo : window.location.origin + window.location.pathname + window.location.search;
+    const redirectUrl = safeReturnTo ? window.location.origin + safeReturnTo : window.location.origin + window.location.pathname + window.location.search;
     const sep = googleOAuthUrl.includes("?") ? "&" : "?";
     window.location.href = `${googleOAuthUrl}${sep}redirect=${encodeURIComponent(redirectUrl)}`;
   };
@@ -43,6 +45,7 @@ export function AuthPanel({ onDone, returnTo }) {
     e.preventDefault();
     if (!form.email.trim() || !form.password || (tab === "register" && !form.name.trim())) { setStatus({ busy: false, error: "Please fill in every field." }); return; }
     if (tab === "register" && form.password.length < 8) { setStatus({ busy: false, error: "Password must be at least 8 characters." }); return; }
+    if (tab === "register" && !agreeTerms) { setStatus({ busy: false, error: "Please confirm you are 18+ and accept the Terms & Privacy Policy." }); return; }
     setStatus({ busy: true, error: "" });
     try {
       const body = tab === "login" ? { email: form.email.trim(), password: form.password } : { name: form.name.trim(), email: form.email.trim(), password: form.password };
@@ -52,12 +55,7 @@ export function AuthPanel({ onDone, returnTo }) {
         setStatus({ busy: false, error: "" });
         return;
       }
-      if (res.access_token) {
-        try {
-          sessionStorage.setItem("bds_token", res.access_token);
-          localStorage.setItem("bds_token", res.access_token);
-        } catch {}
-      }
+      if (res.access_token) setAuthToken(res.access_token);
       setUser(res);
       onDone?.(res);
     } catch (err) { setStatus({ busy: false, error: err.message }); }
@@ -75,12 +73,7 @@ export function AuthPanel({ onDone, returnTo }) {
         method: "POST",
         body: { mfa_token: mfaData.mfa_token, totp_code: totpCode.trim() }
       });
-      if (verified.access_token) {
-        try {
-          sessionStorage.setItem("bds_token", verified.access_token);
-          localStorage.setItem("bds_token", verified.access_token);
-        } catch {}
-      }
+      if (verified.access_token) setAuthToken(verified.access_token);
       setUser(verified);
       onDone?.(verified);
     } catch (err) {
@@ -201,6 +194,21 @@ export function AuthPanel({ onDone, returnTo }) {
           </button>
         </div>
       </label>
+      {tab === "register" && (
+        <label className="sx-toggle" style={{ fontSize: 12.5, lineHeight: 1.5, margin: "4px 0" }}>
+          <input
+            type="checkbox"
+            checked={agreeTerms}
+            onChange={(e) => setAgreeTerms(e.target.checked)}
+            data-testid="auth-register-consent"
+          />
+          <span>
+            I confirm I am 18+ and agree to BDSMarvel's{" "}
+            <Link to="/terms" style={{ textDecoration: "underline" }}>Terms &amp; Conditions</Link> and{" "}
+            <Link to="/privacy-policy" style={{ textDecoration: "underline" }}>Privacy Policy</Link> (used only for account &amp; stay bookings).
+          </span>
+        </label>
+      )}
       {status.error && <p className="sx-error" role="alert" data-testid="auth-error">{status.error}</p>}
       <button type="submit" className="sx-btn sx-btn--primary sx-btn--block" disabled={status.busy} data-testid="auth-submit">{status.busy ? <Loader2 size={16} className="sx-spin" /> : null}{tab === "login" ? "Continue" : "Create account"}</button>
     </form>
