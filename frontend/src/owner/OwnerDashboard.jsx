@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   BedDouble,
   Boxes,
@@ -480,28 +480,69 @@ function QuoteCard({ item }) {
   </article>;
 }
 
+const EVENT_LABELS = {
+  admin_screen_probe: "Admin screen probe",
+  admin_api_unauthorized: "Unauthorized admin API",
+  failed_login: "Failed login",
+  failed_mfa: "Failed 2FA code",
+  brute_force_lockout: "Brute-force lockout",
+  rate_limit_blocked: "Rate-limit block",
+  blocked_origin: "Blocked cross-origin",
+};
+
 function SecurityManager() {
   const [status, setStatus] = useState({ loading: true, enabled: false, email: "" });
   const [setup, setSetup] = useState(null);
   const [verifyCode, setVerifyCode] = useState("");
   const [auditLogs, setAuditLogs] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [evFilter, setEvFilter] = useState("all");
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState({ text: "", error: false });
 
   const load = useCallback(async () => {
+    setRefreshing(true);
     try {
-      const [sec, logs] = await Promise.all([
+      const [sec, logs, secSummary] = await Promise.all([
         api("/admin/2fa/status"),
         api("/admin/audit-logs").catch(() => []),
+        api("/admin/security-summary").catch(() => null),
       ]);
       setStatus({ loading: false, enabled: sec.enabled, email: sec.email });
       setAuditLogs(Array.isArray(logs) ? logs : []);
+      if (secSummary && typeof secSummary === "object") setSummary(secSummary);
     } catch (err) {
       setStatus((s) => ({ ...s, loading: false }));
+    } finally {
+      setRefreshing(false);
     }
   }, []);
 
   useEffect(() => { load(); }, [load]);
+
+  const counts = summary?.counts || {
+    admin_probes_24h: 0,
+    admin_probes_30d: 0,
+    failed_logins_24h: 0,
+    failed_logins_30d: 0,
+    admin_failed_logins_30d: 0,
+    lockouts_30d: 0,
+    blocks_30d: 0,
+    active_lockouts: 0,
+  };
+  const recentEvents = useMemo(
+    () => (Array.isArray(summary?.recent_events) ? summary.recent_events : []),
+    [summary]
+  );
+  const activeLockouts = Array.isArray(summary?.active_lockouts) ? summary.active_lockouts : [];
+  const topIps = Array.isArray(summary?.top_ips) ? summary.top_ips : [];
+  const filteredEvents = useMemo(() => {
+    if (evFilter === "probes") return recentEvents.filter((e) => e.event_type === "admin_screen_probe" || e.event_type === "admin_api_unauthorized");
+    if (evFilter === "logins") return recentEvents.filter((e) => e.event_type === "failed_login" || e.event_type === "failed_mfa");
+    if (evFilter === "blocks") return recentEvents.filter((e) => e.event_type === "brute_force_lockout" || e.event_type === "rate_limit_blocked" || e.event_type === "blocked_origin");
+    return recentEvents;
+  }, [recentEvents, evFilter]);
 
   const startSetup = async () => {
     setBusy(true);
@@ -599,6 +640,119 @@ function SecurityManager() {
               <button type="button" className="od-btn" onClick={() => setSetup(null)} data-testid="cancel-2fa-btn">Cancel</button>
             </div>
           </form>
+        )}
+      </div>
+
+      <div className="od-sec-box" data-testid="security-threat-monitor">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 12, marginBottom: 16 }}>
+          <div>
+            <h3>Live Attack &amp; Admin Access Monitor</h3>
+            <p style={{ marginBottom: 0 }}>
+              Tracks unauthorized attempts to open <code>/owner</code> or <code>/studio</code>, blocked admin API calls, failed sign-ins, brute-force lockouts, and rate-limit blocks (auto-retained for 30 days).
+            </p>
+          </div>
+          <button type="button" className="od-btn" onClick={load} disabled={refreshing} data-testid="security-monitor-refresh">
+            <RefreshCw size={14} className={refreshing ? "od-spin" : ""} /> Refresh
+          </button>
+        </div>
+
+        <div className="od-sec-kpis" data-testid="security-monitor-kpis">
+          <div className="od-sec-kpi">
+            <span>Admin Screen &amp; API Probes</span>
+            <strong>{counts.admin_probes_30d}</strong>
+            <em>{counts.admin_probes_24h} in last 24h</em>
+          </div>
+          <div className="od-sec-kpi">
+            <span>Failed Logins &amp; 2FA</span>
+            <strong>{counts.failed_logins_30d}</strong>
+            <em>{counts.failed_logins_24h} in 24h · {counts.admin_failed_logins_30d} targeted admin</em>
+          </div>
+          <div className={`od-sec-kpi ${counts.active_lockouts > 0 ? "od-sec-kpi--alert" : ""}`}>
+            <span>Brute-Force Lockouts</span>
+            <strong>{counts.lockouts_30d}</strong>
+            <em>{counts.active_lockouts} active right now</em>
+          </div>
+          <div className="od-sec-kpi">
+            <span>Rate-Limit &amp; Origin Blocks</span>
+            <strong>{counts.blocks_30d}</strong>
+            <em>Last 30 days</em>
+          </div>
+        </div>
+
+        {activeLockouts.length > 0 && (
+          <div className="od-sec-lockout-banner" data-testid="active-lockouts-list">
+            <strong>Active Lockouts ({activeLockouts.length})</strong>
+            <div className="od-sec-ip-pills" style={{ marginTop: 8 }}>
+              {activeLockouts.map((lk) => (
+                <span key={lk.identifier} className="od-sec-ip-pill od-sec-ip-pill--danger">
+                  <code>{lk.identifier}</code> · Strike {lk.strikes} · {lk.remaining_minutes}m left
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {topIps.length > 0 && (
+          <div style={{ marginBottom: 16 }}>
+            <span className="od-sec-sublabel">Top Source IPs (30d)</span>
+            <div className="od-sec-ip-pills">
+              {topIps.map((item) => (
+                <span key={item.ip} className={`od-sec-ip-pill od-sec-ip-pill--${item.highest_severity}`}>
+                  <code>{item.ip}</code> · {item.count} event{item.count === 1 ? "" : "s"}
+                </span>
+              ))}
+            </div>
+          </div>
+        )}
+
+        <div className="od-filters" style={{ marginBottom: 12 }}>
+          {[
+            ["all", `All (${recentEvents.length})`],
+            ["probes", "Admin Probes"],
+            ["logins", "Failed Logins"],
+            ["blocks", "Lockouts & Blocks"],
+          ].map(([k, label]) => (
+            <button
+              key={k}
+              type="button"
+              className={`od-filter ${evFilter === k ? "is-on" : ""}`}
+              onClick={() => setEvFilter(k)}
+              data-testid={`security-filter-${k}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {filteredEvents.length === 0 ? (
+          <div className="od-empty" data-testid="security-events-empty">No matching security events recorded in the last 30 days.</div>
+        ) : (
+          <div className="od-audit-table-wrap" data-testid="security-events-table">
+            <table className="od-audit-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Severity</th>
+                  <th>Event</th>
+                  <th>Target / Path</th>
+                  <th>IP Address</th>
+                  <th>Device</th>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredEvents.map((ev) => (
+                  <tr key={ev.id || `${ev.timestamp}-${ev.event_type}`}>
+                    <td style={{ whiteSpace: "nowrap" }}>{fmtStamp(ev.timestamp)}</td>
+                    <td><span className={`od-sev od-sev--${ev.severity || "medium"}`}>{(ev.severity || "medium").toUpperCase()}</span></td>
+                    <td>{EVENT_LABELS[ev.event_type] || ev.event_type}</td>
+                    <td><code>{ev.target || "—"}</code></td>
+                    <td><code>{ev.ip || "—"}</code></td>
+                    <td style={{ color: "var(--od-muted)" }}>{ev.device || "Browser"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         )}
       </div>
 
@@ -1114,8 +1268,17 @@ export default function OwnerDashboard({ defaultWorkspace }) {
     };
   }, []);
 
+  const probedRef = useRef("");
   useEffect(() => {
     if (user && user.role === "admin") document.title = "Owner dashboard · BDS Marvel";
+  }, [user]);
+
+  useEffect(() => {
+    if (user === null || (user && user.role === "admin") || typeof window === "undefined") return;
+    const p = (window.location.pathname || "/owner").toLowerCase().replace(/\/+$/, "") || "/owner";
+    if (probedRef.current === p) return;
+    probedRef.current = p;
+    api("/security/probe", { method: "POST", body: { path: p } }).catch(() => {});
   }, [user]);
 
   if (user === null) return <main className="sx-page sx-center" role="status"><Loader2 size={26} className="sx-spin" /></main>;

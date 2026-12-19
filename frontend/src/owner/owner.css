@@ -2020,6 +2020,109 @@
   }
 }
 
+/* Live Attack & Admin Access Monitor */
+.od-sec-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.od-sec-kpi {
+  background: var(--od-surface-subtle);
+  border: 1px solid var(--od-line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.od-sec-kpi--alert {
+  border-color: var(--od-red);
+}
+.od-sec-kpi span {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--od-muted);
+  font-weight: 600;
+}
+.od-sec-kpi strong {
+  font-family: var(--od-font-display);
+  font-size: 32px;
+  line-height: 1.1;
+  color: var(--od-ink);
+}
+.od-sec-kpi em {
+  font-style: normal;
+  font-size: 12px;
+  color: var(--od-muted);
+}
+.od-sec-lockout-banner {
+  background: rgba(198, 40, 40, 0.1);
+  border: 1px solid var(--od-red);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  color: var(--od-ink);
+  font-size: 13px;
+}
+.od-sec-sublabel {
+  display: block;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--od-muted);
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.od-sec-ip-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.od-sec-ip-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--od-surface-subtle);
+  border: 1px solid var(--od-line);
+  color: var(--od-ink);
+}
+.od-sec-ip-pill--high,
+.od-sec-ip-pill--critical,
+.od-sec-ip-pill--danger {
+  border-color: var(--od-red);
+}
+.od-sev {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+.od-sev--low {
+  background: var(--od-surface-subtle);
+  color: var(--od-muted);
+  border: 1px solid var(--od-line);
+}
+.od-sev--medium {
+  background: rgba(201, 162, 98, 0.22);
+  color: var(--od-ink);
+}
+.od-sev--high {
+  background: rgba(217, 119, 6, 0.22);
+  color: var(--od-ink);
+  border: 1px solid rgba(217, 119, 6, 0.5);
+}
+.od-sev--critical {
+  background: var(--od-red);
+  color: #ffffff;
+}
+
 
 
 

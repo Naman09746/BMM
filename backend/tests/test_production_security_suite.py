@@ -972,6 +972,49 @@ class ProductionSecurityAuditTests(unittest.TestCase):
         remaining_media = [m["filename"] for m in self.fake_db.media.docs]
         self.assertEqual(remaining_media, ["img_valid_r2.webp"])
 
+    def test_security_monitor_tracks_admin_probes_attacks_and_summary(self):
+        # 1. Stealth admin probe beacon accepts whitelisted paths & rejects arbitrary junk
+        p_ok = self.client.post("/api/security/probe", json={"path": "/owner"})
+        self.assertEqual(p_ok.status_code, 200)
+        p_bad = self.client.post("/api/security/probe", json={"path": "/random-path"})
+        self.assertEqual(p_bad.status_code, 400)
+
+        # 2. Unauthorized admin API call & blocked cross-origin POST recorded
+        self.assertEqual(self.client.get("/api/admin/overview").status_code, 401)
+        self.assertEqual(
+            self.client.post("/api/inquiries", headers={"Origin": "https://evil.example"}, json={"name": "X", "email": "x@x.com", "message": "hi"}).status_code,
+            403,
+        )
+
+        # 3. Failed logins on a guest account trigger failed_login + brute_force_lockout
+        self._register_guest("victim@example.com", "VictimPass#123")
+        for _ in range(5):
+            self.assertEqual(self.client.post("/api/auth/login", json={"email": "victim@example.com", "password": "BadPassword#1"}).status_code, 401)
+
+        # 4. Security summary endpoint is strictly admin-only
+        self.assertEqual(self.client.get("/api/admin/security-summary").status_code, 401)
+        guest = self._register_guest("viewer@example.com", "ViewerPass#123")
+        self.assertEqual(
+            self.client.get("/api/admin/security-summary", headers={"Authorization": f"Bearer {guest['access_token']}"}).status_code,
+            403,
+        )
+
+        # 5. Admin receives accurate counts, active_lockouts, top_ips, and recent_events
+        admin = self._login_admin()
+        res = self.client.get("/api/admin/security-summary", headers={"Authorization": f"Bearer {admin['access_token']}"})
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        counts = body["counts"]
+        self.assertGreaterEqual(counts["admin_probes_24h"], 4)  # /owner probe + 3 unauth/forbidden /api/admin/* calls
+        self.assertGreaterEqual(counts["failed_logins_24h"], 5)
+        self.assertGreaterEqual(counts["lockouts_30d"], 1)
+        self.assertGreaterEqual(counts["blocks_30d"], 1)
+        self.assertEqual(counts["active_lockouts"], 1)
+        self.assertEqual(len(body["active_lockouts"]), 1)
+        self.assertTrue(len(body["top_ips"]) >= 1)
+        event_types = {e["event_type"] for e in body["recent_events"]}
+        self.assertTrue({"admin_screen_probe", "admin_api_unauthorized", "failed_login", "brute_force_lockout", "blocked_origin"}.issubset(event_types))
+
 
 if __name__ == "__main__":
     unittest.main()

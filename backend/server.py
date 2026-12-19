@@ -92,17 +92,62 @@ _ADMIN_ALLOWED_NETWORKS = tuple(
 )
 
 
+async def _record_security_event(
+    event_type: str,
+    request: Optional[Request] = None,
+    *,
+    target: str = "",
+    severity: str = "medium",
+    details: Optional[dict] = None,
+):
+    """Best-effort security telemetry stored in MongoDB with a 30-day TTL."""
+    try:
+        if not hasattr(db, "security_events"):
+            return
+        now = datetime.now(timezone.utc)
+        ip = _client_ip(request) if request is not None else "unknown"
+        ua = (request.headers.get("user-agent") or "")[:240] if (request is not None and hasattr(request, "headers")) else ""
+        device = _device_label(ua) if callable(globals().get("_device_label")) else "Browser"
+        await db.security_events.insert_one({
+            "id": str(uuid.uuid4()),
+            "event_type": str(event_type)[:64],
+            "severity": severity if severity in ("low", "medium", "high", "critical") else "medium",
+            "target": str(target)[:160],
+            "ip": ip,
+            "device": device,
+            "user_agent": ua,
+            "details": details or {},
+            "timestamp": now.isoformat(),
+            "created_at": now,
+        })
+    except Exception:
+        pass
+
+
 async def require_admin(request: Request) -> dict:
     if _ADMIN_ALLOWED_NETWORKS:
         client = _client_ip(request)
         try:
             addr = ipaddress.ip_address(client)
             if not any(addr in net for net in _ADMIN_ALLOWED_NETWORKS):
+                await _record_security_event("admin_api_unauthorized", request, target=request.url.path, severity="high", details={"reason": "ip_not_allowed"})
                 raise HTTPException(status_code=403, detail="Access denied from this network.")
         except ValueError:
+            await _record_security_event("admin_api_unauthorized", request, target=request.url.path, severity="high", details={"reason": "ip_invalid"})
             raise HTTPException(status_code=403, detail="Access denied from this network.")
-    user = await get_current_user(request)
+    try:
+        user = await get_current_user(request)
+    except HTTPException:
+        await _record_security_event("admin_api_unauthorized", request, target=request.url.path, severity="high", details={"reason": "unauthenticated"})
+        raise
     if user.get("role") != "admin":
+        await _record_security_event(
+            "admin_api_unauthorized",
+            request,
+            target=request.url.path,
+            severity="high",
+            details={"reason": "non_admin_role", "actor": user.get("email", "")[:120]},
+        )
         raise HTTPException(status_code=403, detail="Owner access only.")
     return user
 
@@ -165,6 +210,14 @@ def rate_limit(bucket: str, max_requests: int = 5, window_seconds: int = 3600):
                 {"_id": key}, {"$inc": {"count": 1}}, return_document=ReturnDocument.AFTER
             )
         if count["count"] > max_requests:
+            if callable(globals().get("_record_security_event")):
+                await globals()["_record_security_event"](
+                    "rate_limit_blocked",
+                    request,
+                    target=f"bucket:{bucket}",
+                    severity="medium",
+                    details={"bucket": bucket, "count": count["count"]},
+                )
             raise HTTPException(status_code=429, detail="Too many submissions. Please try again later.")
     return _dep
 
@@ -1690,6 +1743,14 @@ async def login(payload: LoginIn, request: Request, response: Response, _rl=Depe
             "updated_at": now}}, upsert=True)
         if is_admin_acct and (locked_minutes or acct_lock_min) and callable(globals().get("_alert_admin_lockout")):
             await globals()["_alert_admin_lockout"](email, ip, acct_lock_min or locked_minutes, "admin_login_lockout", request)
+        if callable(globals().get("_record_security_event")):
+            await globals()["_record_security_event"](
+                "brute_force_lockout" if (locked_minutes or acct_lock_min) else "failed_login",
+                request,
+                target=email,
+                severity="critical" if (locked_minutes or acct_lock_min) else ("high" if is_admin_acct else "medium"),
+                details={"admin_target": is_admin_acct, "lockout_minutes": acct_lock_min or locked_minutes or 0, "strikes": max(strikes, acct_strikes)},
+            )
         raise HTTPException(status_code=401, detail="Incorrect email or password.")
     if is_admin_acct:
         totp_secret = user.get("totp_secret") or os.environ.get("ADMIN_TOTP_SECRET")
@@ -1733,6 +1794,14 @@ async def login(payload: LoginIn, request: Request, response: Response, _rl=Depe
                     "updated_at": now}}, upsert=True)
                 if (locked_minutes or acct_lock_min) and callable(globals().get("_alert_admin_lockout")):
                     await globals()["_alert_admin_lockout"](email, ip, acct_lock_min or locked_minutes, "admin_mfa_lockout", request)
+                if callable(globals().get("_record_security_event")):
+                    await globals()["_record_security_event"](
+                        "brute_force_lockout" if (locked_minutes or acct_lock_min) else "failed_mfa",
+                        request,
+                        target=email,
+                        severity="critical" if (locked_minutes or acct_lock_min) else "high",
+                        details={"admin_target": True, "lockout_minutes": acct_lock_min or locked_minutes or 0},
+                    )
                 raise HTTPException(status_code=401, detail="Invalid two-factor authentication code.")
 
     await db.login_attempts.delete_many({"identifier": {"$in": [identifier, f"acct:{email}"]}})
@@ -1819,6 +1888,14 @@ async def verify_mfa(payload: MfaVerifyIn, request: Request, response: Response,
             "updated_at": now}}, upsert=True)
         if (locked_minutes or acct_lock_min) and callable(globals().get("_alert_admin_lockout")):
             await globals()["_alert_admin_lockout"](email, ip, acct_lock_min or locked_minutes, "admin_mfa_lockout", request)
+        if callable(globals().get("_record_security_event")):
+            await globals()["_record_security_event"](
+                "brute_force_lockout" if (locked_minutes or acct_lock_min) else "failed_mfa",
+                request,
+                target=email,
+                severity="critical" if (locked_minutes or acct_lock_min) else "high",
+                details={"admin_target": True, "lockout_minutes": acct_lock_min or locked_minutes or 0},
+            )
         raise HTTPException(status_code=401, detail="Invalid two-factor authentication code.")
 
     # Prevent single-step TOTP replay and single-use MFA token replay
@@ -2752,6 +2829,122 @@ async def admin_2fa_disable(payload: "MfaDisableIn", admin: dict = Depends(requi
             "message": "Database 2FA cleared, but ADMIN_TOTP_SECRET environment variable still enforces 2FA until removed from host config.",
         }
     return {"status": "ok", "message": "Two-factor authentication disabled."}
+
+
+_ALLOWED_PROBE_PATHS = {"/owner", "/owner/studio", "/studio", "/admin", "/wp-admin"}
+
+
+class SecurityProbeIn(BaseModel):
+    path: str = Field(..., min_length=1, max_length=64)
+
+
+@api_router.post("/security/probe")
+async def record_admin_screen_probe(
+    payload: SecurityProbeIn,
+    request: Request,
+    _rl=Depends(rate_limit("sec_probe", max_requests=20, window_seconds=900)),
+):
+    """Silently log unauthorized attempts to open hidden admin routes."""
+    norm = payload.path.strip().lower().rstrip("/") or "/"
+    if norm not in _ALLOWED_PROBE_PATHS:
+        raise HTTPException(status_code=400, detail="Invalid path.")
+    await _record_security_event("admin_screen_probe", request, target=norm, severity="low", details={"source": "stealth_404"})
+    return {"ok": True}
+
+
+@api_router.get("/admin/security-summary")
+async def admin_security_summary(_: dict = Depends(require_admin)):
+    """Return attack telemetry, unauthorized admin probes, lockouts, and top offending IPs."""
+    now = datetime.now(timezone.utc)
+    cutoff_24h = (now - timedelta(hours=24)).isoformat()
+    cutoff_30d = (now - timedelta(days=30)).isoformat()
+
+    events = await db.security_events.find(
+        {"timestamp": {"$gte": cutoff_30d}}, {"_id": 0, "created_at": 0}
+    ).sort("timestamp", -1).limit(500).to_list(500)
+
+    probe_types = {"admin_screen_probe", "admin_api_unauthorized"}
+    login_types = {"failed_login", "failed_mfa"}
+    block_types = {"rate_limit_blocked", "blocked_origin"}
+
+    admin_probes_24h = 0
+    admin_probes_30d = 0
+    failed_logins_24h = 0
+    failed_logins_30d = 0
+    admin_failed_logins_30d = 0
+    lockouts_30d = 0
+    blocks_30d = 0
+    ip_stats: dict[str, dict] = {}
+
+    for ev in events:
+        et = ev.get("event_type", "")
+        ts = ev.get("timestamp", "")
+        is_24h = ts >= cutoff_24h
+        ip = ev.get("ip") or "unknown"
+        st = ip_stats.setdefault(ip, {"ip": ip, "count": 0, "last_seen": ts, "highest_severity": "low"})
+        st["count"] += 1
+        if ts > st["last_seen"]:
+            st["last_seen"] = ts
+        sev_rank = {"low": 1, "medium": 2, "high": 3, "critical": 4}
+        if sev_rank.get(ev.get("severity", "low"), 1) > sev_rank.get(st["highest_severity"], 1):
+            st["highest_severity"] = ev.get("severity", "low")
+
+        if et in probe_types:
+            admin_probes_30d += 1
+            if is_24h:
+                admin_probes_24h += 1
+        elif et in login_types:
+            failed_logins_30d += 1
+            if is_24h:
+                failed_logins_24h += 1
+            if (ev.get("details") or {}).get("admin_target"):
+                admin_failed_logins_30d += 1
+        elif et == "brute_force_lockout":
+            lockouts_30d += 1
+            failed_logins_30d += 1
+            if is_24h:
+                failed_logins_24h += 1
+        elif et in block_types:
+            blocks_30d += 1
+
+    active_lockouts = []
+    attempts_docs = await db.login_attempts.find({}, {"_id": 0}).to_list(200)
+    for a in attempts_docs:
+        ident = a.get("identifier", "")
+        if ident.startswith("lockout_alert:") or not a.get("locked_until"):
+            continue
+        try:
+            until = datetime.fromisoformat(a["locked_until"])
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            if until > now:
+                rem_min = max(1, int((until - now).total_seconds() + 59) // 60)
+                active_lockouts.append({
+                    "identifier": ident,
+                    "strikes": int(a.get("strikes", 1)),
+                    "remaining_minutes": rem_min,
+                    "locked_until": until.isoformat(),
+                })
+        except Exception:
+            pass
+
+    top_ips = sorted(ip_stats.values(), key=lambda x: x["count"], reverse=True)[:10]
+
+    return {
+        "counts": {
+            "admin_probes_24h": admin_probes_24h,
+            "admin_probes_30d": admin_probes_30d,
+            "failed_logins_24h": failed_logins_24h,
+            "failed_logins_30d": failed_logins_30d,
+            "admin_failed_logins_30d": admin_failed_logins_30d,
+            "lockouts_30d": lockouts_30d,
+            "blocks_30d": blocks_30d,
+            "active_lockouts": len(active_lockouts),
+        },
+        "active_lockouts": active_lockouts,
+        "top_ips": top_ips,
+        "recent_events": events[:50],
+    }
 
 
 @api_router.get("/admin/audit-logs")
@@ -3707,6 +3900,8 @@ async def startup_auth():
         await db.email_verifications.create_index("token_hash", unique=True)
         await db.email_verifications.create_index("expires_at", expireAfterSeconds=0)
         await db.audit_logs.create_index([("timestamp", -1)])
+        await db.security_events.create_index([("timestamp", -1)])
+        await db.security_events.create_index("created_at", expireAfterSeconds=2592000)
         await db.media.create_index("filename", unique=True)
         await db.media.create_index("uploaded_at")
         await db.site_content_versions.create_index("version_id", unique=True)
@@ -3944,6 +4139,13 @@ async def origin_guard_and_headers(request: Request, call_next):
     if request.method in ("POST", "PUT", "PATCH", "DELETE") and origin:
         host = _trusted_host(request)
         if not _is_origin_allowed(origin, host):
+            await _record_security_event(
+                "blocked_origin",
+                request,
+                target=request.url.path,
+                severity="medium",
+                details={"origin": origin[:160]},
+            )
             return Response(content='{"detail":"Origin not allowed"}', status_code=403, media_type="application/json")
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
